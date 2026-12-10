@@ -83,6 +83,24 @@ node scripts/uninstall.js
 
 ---
 
+## Author
+
+**Lakindu Vidanaarachchi (LAKIDEV)**  
+*BICT Honours, University of Ruhuna · 4x Oracle Certified Professional (Architect · Generative AI · Data Science · DevOps)*  
+*AI Integration · Creative UI/UX · Cloud Engineering*
+
+- **Portfolio:** [lakidev.me](https://lakidev.me)
+- **GitHub:** [github.com/lakipop](https://github.com/lakipop)
+- **LinkedIn:** [linkedin.com/in/lakipop](https://linkedin.com/in/lakipop)
+- **Email:** [lakindu.once@gmail.com](mailto:lakindu.once@gmail.com)
+
+### More from the LAKIDEV Creative & WebGL Ecosystem
+- **[ArtStudio](https://artstudio.lakidev.me)** — Interactive WebGL & custom GLSL shader digital art lab
+- **[MotionStudio](https://motionstudio.lakidev.me)** — 60fps cinematic UI motion & scroll engine showroom
+- **[Interactive Classroom](https://classroom.lakidev.me)** — Bilingual (EN/SI) GPU-accelerated STEM simulation labs
+
+---
+
 ## License
 
 MIT License — see [LICENSE](LICENSE).
