@@ -12,6 +12,7 @@
   const STORAGE_USER_AVATAR = 'agy_user_avatar_v3';
   const STORAGE_AGENT_AVATAR = 'agy_agent_avatar_v3';
   const STORAGE_GLASS_BLUR = 'agy_glass_blur_v3';
+  const STORAGE_SIDE_DIM = 'agy_side_dim_v3';
   const STORAGE_AVATAR_SIZE = 'agy_avatar_size_v3';
   const STORAGE_AVATAR_RADIUS = 'agy_avatar_radius_v3';
   const STORAGE_WP_POS_X = 'agy_wp_pos_x_v3';
@@ -575,6 +576,7 @@
     const userAvatar = localStorage.getItem(STORAGE_USER_AVATAR) ?? init.userAvatar ?? '';
     const agentAvatar = localStorage.getItem(STORAGE_AGENT_AVATAR) ?? init.agentAvatar ?? '';
     const glassBlur = parseFiniteInt(localStorage.getItem(STORAGE_GLASS_BLUR) ?? init.glassBlur, 3);
+    const sideDim = parseFiniteInt(localStorage.getItem(STORAGE_SIDE_DIM) ?? init.sideDim, 0);
     const avatarSize = parseFiniteInt(localStorage.getItem(STORAGE_AVATAR_SIZE) ?? init.avatarSize, 32);
     const avatarRadius = parseFiniteInt(localStorage.getItem(STORAGE_AVATAR_RADIUS) ?? init.avatarRadius, 50);
     const wpPosX = parseFiniteInt(localStorage.getItem(STORAGE_WP_POS_X) ?? init.wpPosX, 50);
@@ -608,7 +610,7 @@
       : (init.aiBorderless !== undefined ? Boolean(init.aiBorderless) : true);
     return {
       themeName, bubbleName, inputStyle, dimming, wpEnabled, customWp,
-      userAvatar, agentAvatar, glassBlur, avatarSize, avatarRadius,
+      userAvatar, agentAvatar, glassBlur, sideDim, avatarSize, avatarRadius,
       wpPosX, wpPosY, wpZoom, wpBlur, customPrimary, customSecondary, customTint,
       slideshowOn, slideshowSec, slideshowIdx, slideshowShuffle, slideshowFolder, slideshowFx,
       compBg, compBorder, compRadius, compOpacity, compGlow,
@@ -843,6 +845,9 @@
       }
       if (overrides.glassBlur !== undefined) {
         localStorage.setItem(STORAGE_GLASS_BLUR, String(overrides.glassBlur));
+      }
+      if (overrides.sideDim !== undefined) {
+        localStorage.setItem(STORAGE_SIDE_DIM, String(overrides.sideDim));
       }
       if (overrides.avatarSize !== undefined) {
         localStorage.setItem(STORAGE_AVATAR_SIZE, String(overrides.avatarSize));
@@ -1423,13 +1428,16 @@
       }
     ` : '';
 
+    const sideDimAlpha = Math.max(0, Math.min(0.85, (st.sideDim || 0) / 100)).toFixed(2);
+    const sideScrimBg = st.sideDim > 0 ? `rgba(${overlayRgb}, ${sideDimAlpha})` : 'transparent';
+
     const useUnifiedGlass = Boolean(st.wpEnabled && wpUrl && mainTheme.unifiedGlass);
     if (useUnifiedGlass && typeof syncShellMetrics === 'function') {
       syncShellMetrics();
     }
     if (useUnifiedGlass) {
       const effectiveBlur = Number.isFinite(st.glassBlur) ? `${st.glassBlur}px` : (mainTheme.headerBlur || '3px');
-      syncPrebakedGlass(wpUrl, overlayRgb, overlayAlpha, mainTheme.headerBg || '', effectiveBlur);
+      syncPrebakedGlass(wpUrl, overlayRgb, overlayAlpha, st.sideDim > 0 ? sideScrimBg : '', effectiveBlur);
     } else {
       syncPrebakedGlass(null);
     }
@@ -1456,7 +1464,7 @@
       }
       ` : ''}
       body:not([data-has-browser-hole="true"]) .agy-shell [data-side-panel-body="true"]:not([data-has-browser-hole="true"]):not(:has([data-browser-hole]:not([data-browser-hole="false"]))) {
-        background: rgba(${overlayRgb}, 0.20) !important;
+        background: ${useUnifiedGlass ? 'transparent' : sideScrimBg} !important;
         ${isLight ? `color: ${uiInk} !important;` : ''}
         backdrop-filter: none !important;
         border-left: 1px solid ${mainTheme.aiCardBorder || (isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.14)')} !important;
@@ -1496,7 +1504,7 @@
         inset: 0;
         z-index: 1;
         pointer-events: none;
-        background-color: ${mainTheme.headerBg};
+        background-color: ${sideScrimBg};
         background-image: var(--agy-l-glass-bg, none);
         background-size: ${bgSize};
         background-position: ${bgPosition};
@@ -1987,8 +1995,13 @@
               </label>
               <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${mMuted};" title="Adjust blur strength on Sidebar & Header only (0px = crystal clear)">
                 Side Blur
-                <input id="agy-blur-slider" type="range" min="0" max="16" value="${st.glassBlur}" style="width: 78px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
-                <span id="agy-blur-val" style="min-width: 30px; text-align: right;">${st.glassBlur}px</span>
+                <input id="agy-blur-slider" type="range" min="0" max="16" value="${st.glassBlur}" style="width: 72px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
+                <span id="agy-blur-val" style="min-width: 28px; text-align: right;">${st.glassBlur}px</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${mMuted};" title="Extra dark tint on Left/Right panels (0% = exact same brightness as center)">
+                Side Dim
+                <input id="agy-sidedim-slider" type="range" min="0" max="80" value="${st.sideDim}" style="width: 72px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
+                <span id="agy-sidedim-val" style="min-width: 30px; text-align: right;">${st.sideDim}%</span>
               </label>
               <label style="padding: 5px 10px; border-radius: 8px; background: ${mBtnBg}; border: 1px solid ${mainTheme.borderColor}; color: ${mText}; font-size: 12px; cursor: pointer; white-space: nowrap;">
                 Custom Image
@@ -2261,6 +2274,16 @@
       valLabel.textContent = v + '%';
       applyTheme({ dimming: v });
     });
+
+    const sideDimSlider = container.querySelector('#agy-sidedim-slider');
+    const sideDimVal = container.querySelector('#agy-sidedim-val');
+    if (sideDimSlider) {
+      sideDimSlider.addEventListener('input', (e) => {
+        const v = parseInt(e.target.value, 10);
+        if (sideDimVal) sideDimVal.textContent = v + '%';
+        applyTheme({ sideDim: v });
+      });
+    }
 
     const wpToggle = container.querySelector('#agy-wp-toggle');
     wpToggle.addEventListener('change', (e) => {
