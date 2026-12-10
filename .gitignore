@@ -1,0 +1,8 @@
+dist/
+daemon.log
+daemon.pid
+theme_config.json
+silent-start.vbs
+node_modules/
+.DS_Store
+Thumbs.db
