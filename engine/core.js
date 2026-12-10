@@ -13,6 +13,8 @@
   const STORAGE_AGENT_AVATAR = 'agy_agent_avatar_v3';
   const STORAGE_GLASS_BLUR = 'agy_glass_blur_v3';
   const STORAGE_SIDE_DIM = 'agy_side_dim_v3';
+  const STORAGE_CENTER_DIM = 'agy_center_dim_v3';
+  const STORAGE_CENTER_BLUR = 'agy_center_blur_v3';
   const STORAGE_AVATAR_SIZE = 'agy_avatar_size_v3';
   const STORAGE_AVATAR_RADIUS = 'agy_avatar_radius_v3';
   const STORAGE_WP_POS_X = 'agy_wp_pos_x_v3';
@@ -577,6 +579,8 @@
     const agentAvatar = localStorage.getItem(STORAGE_AGENT_AVATAR) ?? init.agentAvatar ?? '';
     const glassBlur = parseFiniteInt(localStorage.getItem(STORAGE_GLASS_BLUR) ?? init.glassBlur, 3);
     const sideDim = parseFiniteInt(localStorage.getItem(STORAGE_SIDE_DIM) ?? init.sideDim, 0);
+    const centerDim = parseFiniteInt(localStorage.getItem(STORAGE_CENTER_DIM) ?? init.centerDim, 0);
+    const centerBlur = parseFiniteInt(localStorage.getItem(STORAGE_CENTER_BLUR) ?? init.centerBlur, 0);
     const avatarSize = parseFiniteInt(localStorage.getItem(STORAGE_AVATAR_SIZE) ?? init.avatarSize, 32);
     const avatarRadius = parseFiniteInt(localStorage.getItem(STORAGE_AVATAR_RADIUS) ?? init.avatarRadius, 50);
     const wpPosX = parseFiniteInt(localStorage.getItem(STORAGE_WP_POS_X) ?? init.wpPosX, 50);
@@ -610,7 +614,7 @@
       : (init.aiBorderless !== undefined ? Boolean(init.aiBorderless) : true);
     return {
       themeName, bubbleName, inputStyle, dimming, wpEnabled, customWp,
-      userAvatar, agentAvatar, glassBlur, sideDim, avatarSize, avatarRadius,
+      userAvatar, agentAvatar, glassBlur, sideDim, centerDim, centerBlur, avatarSize, avatarRadius,
       wpPosX, wpPosY, wpZoom, wpBlur, customPrimary, customSecondary, customTint,
       slideshowOn, slideshowSec, slideshowIdx, slideshowShuffle, slideshowFolder, slideshowFx,
       compBg, compBorder, compRadius, compOpacity, compGlow,
@@ -758,33 +762,32 @@
     reader.readAsDataURL(file);
   }
 
-  // Pre-bake L-shaped header/sidebar glass blur at exact 1:1 framing (zero zoom mismatch, zero edge seam)
-  function syncPrebakedGlass(wpUrl, overlayRgb, overlayAlpha, tintBg, blurStr) {
+  // Pre-bake 1:1 framed glass blur for any CSS variable (Side L-glass or Center chat pane)
+  function syncPrebakedGlass(wpUrl, overlayRgb, overlayAlpha, tintBg, blurStr, cssVarName = '--agy-l-glass-bg', stateKey = '__AGY_LAST_GLASS__') {
     const shell = document.querySelector('.agy-shell');
     const pxMatch = String(blurStr !== undefined ? blurStr : '3px').match(/(\d+(?:\.\d+)?)/);
     const rawBlur = pxMatch ? parseFloat(pxMatch[1]) : 3;
     const scaledBlur = Math.max(0, Math.min(16, Math.round(rawBlur * 0.75)));
     if (!wpUrl || scaledBlur <= 0) {
-      window.__AGY_LAST_GLASS__ = null;
-      if (shell) shell.style.removeProperty('--agy-l-glass-bg');
+      window[stateKey] = null;
+      if (shell) shell.style.removeProperty(cssVarName);
       return;
     }
     const key = `v2|${wpUrl.slice(0, 64)}|${wpUrl.length}|${overlayRgb}|${overlayAlpha.toFixed(3)}|${tintBg}|${scaledBlur}`;
     window.__AGY_BLUR_CACHE__ = window.__AGY_BLUR_CACHE__ || {};
     const cached = window.__AGY_BLUR_CACHE__[key];
     if (cached) {
-      window.__AGY_LAST_GLASS__ = { key, url: cached };
-      if (shell) shell.style.setProperty('--agy-l-glass-bg', 'url("' + cached + '")');
+      window[stateKey] = { key, url: cached };
+      if (shell) shell.style.setProperty(cssVarName, 'url("' + cached + '")');
       return;
     }
-    window.__AGY_LAST_GLASS__ = { key, url: null };
+    window[stateKey] = { key, url: null };
     const img = new Image();
     img.onload = () => {
       try {
         const w = 800;
         const h = Math.max(180, Math.round((img.naturalHeight || 1440) * (w / (img.naturalWidth || 2560))));
         const pad = Math.min(32, scaledBlur * 2);
-        // Step 1: Draw exact 1:1 image centered in padded canvas with clamped edge fill (prevents dark edge vignette WITHOUT zooming!)
         const srcC = document.createElement('canvas');
         srcC.width = w + pad * 2;
         srcC.height = h + pad * 2;
@@ -793,7 +796,6 @@
         sctx.drawImage(img, 0, 0, srcC.width, srcC.height);
         sctx.drawImage(img, pad, pad, w, h);
 
-        // Step 2: Blur padded canvas and crop exact center (pad, pad, w, h) -> 100% 1:1 pixel alignment with main wallpaper
         const blurC = document.createElement('canvas');
         blurC.width = srcC.width;
         blurC.height = srcC.height;
@@ -816,10 +818,10 @@
         }
         const baked = canvas.toDataURL('image/webp', 0.85);
         window.__AGY_BLUR_CACHE__[key] = baked;
-        if (window.__AGY_LAST_GLASS__ && window.__AGY_LAST_GLASS__.key === key) {
-          window.__AGY_LAST_GLASS__.url = baked;
+        if (window[stateKey] && window[stateKey].key === key) {
+          window[stateKey].url = baked;
           const curShell = document.querySelector('.agy-shell');
-          if (curShell) curShell.style.setProperty('--agy-l-glass-bg', 'url("' + baked + '")');
+          if (curShell) curShell.style.setProperty(cssVarName, 'url("' + baked + '")');
         }
       } catch (e) {}
     };
@@ -848,6 +850,12 @@
       }
       if (overrides.sideDim !== undefined) {
         localStorage.setItem(STORAGE_SIDE_DIM, String(overrides.sideDim));
+      }
+      if (overrides.centerDim !== undefined) {
+        localStorage.setItem(STORAGE_CENTER_DIM, String(overrides.centerDim));
+      }
+      if (overrides.centerBlur !== undefined) {
+        localStorage.setItem(STORAGE_CENTER_BLUR, String(overrides.centerBlur));
       }
       if (overrides.avatarSize !== undefined) {
         localStorage.setItem(STORAGE_AVATAR_SIZE, String(overrides.avatarSize));
@@ -1430,6 +1438,8 @@
 
     const sideDimAlpha = Math.max(0, Math.min(0.85, (st.sideDim || 0) / 100)).toFixed(2);
     const sideScrimBg = st.sideDim > 0 ? `rgba(${overlayRgb}, ${sideDimAlpha})` : 'transparent';
+    const centerDimAlpha = Math.max(0, Math.min(0.85, (st.centerDim || 0) / 100)).toFixed(2);
+    const centerScrimBg = st.centerDim > 0 ? `rgba(${overlayRgb}, ${centerDimAlpha})` : 'transparent';
 
     const useUnifiedGlass = Boolean(st.wpEnabled && wpUrl && mainTheme.unifiedGlass);
     if (useUnifiedGlass && typeof syncShellMetrics === 'function') {
@@ -1437,10 +1447,29 @@
     }
     if (useUnifiedGlass) {
       const effectiveBlur = Number.isFinite(st.glassBlur) ? `${st.glassBlur}px` : (mainTheme.headerBlur || '3px');
-      syncPrebakedGlass(wpUrl, overlayRgb, overlayAlpha, st.sideDim > 0 ? sideScrimBg : '', effectiveBlur);
+      syncPrebakedGlass(wpUrl, overlayRgb, overlayAlpha, st.sideDim > 0 ? sideScrimBg : '', effectiveBlur, '--agy-l-glass-bg', '__AGY_LAST_GLASS__');
     } else {
-      syncPrebakedGlass(null);
+      syncPrebakedGlass(null, overlayRgb, overlayAlpha, '', '0px', '--agy-l-glass-bg', '__AGY_LAST_GLASS__');
     }
+    if (st.wpEnabled && wpUrl && st.centerBlur > 0) {
+      syncPrebakedGlass(wpUrl, overlayRgb, overlayAlpha, st.centerDim > 0 ? centerScrimBg : '', `${st.centerBlur}px`, '--agy-center-glass-bg', '__AGY_LAST_CENTER_GLASS__');
+    } else {
+      syncPrebakedGlass(null, overlayRgb, overlayAlpha, '', '0px', '--agy-center-glass-bg', '__AGY_LAST_CENTER_GLASS__');
+    }
+
+    const centerPaneCss = (st.wpEnabled && (st.centerDim > 0 || st.centerBlur > 0)) ? `
+      .agy-shell [data-main-content-body="true"] {
+        background-color: ${st.centerBlur > 0 ? 'transparent' : centerScrimBg} !important;
+        background-image: ${st.centerBlur > 0 ? 'var(--agy-center-glass-bg, none)' : 'none'} !important;
+        background-attachment: fixed !important;
+        background-size: ${bgSize} !important;
+        background-position: ${bgPosition} !important;
+        background-repeat: no-repeat !important;
+      }
+      .agy-shell.agy-wp-transitioning [data-main-content-body="true"] {
+        background-image: none !important;
+      }
+    ` : '';
 
     const sidePanelCss = st.wpEnabled ? `
       /* Frosted pre-baked glass + dark/light reading scrim for right-side Artifact / Text / Diff split panels */
@@ -1596,6 +1625,7 @@
       }
       ${sidebarEnhanceCss}
       ${aiCardCss}
+      ${centerPaneCss}
       ${sidePanelCss}
       ${avatarCss}
       ${headerCss}
@@ -2003,6 +2033,16 @@
                 <input id="agy-sidedim-slider" type="range" min="0" max="80" value="${st.sideDim}" style="width: 72px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
                 <span id="agy-sidedim-val" style="min-width: 30px; text-align: right;">${st.sideDim}%</span>
               </label>
+              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${mMuted};" title="Extra dark tint on Center Chat pane only">
+                Center Dim
+                <input id="agy-centerdim-slider" type="range" min="0" max="85" value="${st.centerDim}" style="width: 72px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
+                <span id="agy-centerdim-val" style="min-width: 30px; text-align: right;">${st.centerDim}%</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${mMuted};" title="Pre-baked blur on Center Chat pane only (0px = sharp)">
+                Center Blur
+                <input id="agy-centerblur-slider" type="range" min="0" max="16" value="${st.centerBlur}" style="width: 72px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
+                <span id="agy-centerblur-val" style="min-width: 28px; text-align: right;">${st.centerBlur}px</span>
+              </label>
               <label style="padding: 5px 10px; border-radius: 8px; background: ${mBtnBg}; border: 1px solid ${mainTheme.borderColor}; color: ${mText}; font-size: 12px; cursor: pointer; white-space: nowrap;">
                 Custom Image
                 <input id="agy-wp-upload" type="file" accept="image/*" style="display: none;" />
@@ -2282,6 +2322,24 @@
         const v = parseInt(e.target.value, 10);
         if (sideDimVal) sideDimVal.textContent = v + '%';
         applyTheme({ sideDim: v });
+      });
+    }
+    const centerDimSlider = container.querySelector('#agy-centerdim-slider');
+    const centerDimVal = container.querySelector('#agy-centerdim-val');
+    if (centerDimSlider) {
+      centerDimSlider.addEventListener('input', (e) => {
+        const v = parseInt(e.target.value, 10);
+        if (centerDimVal) centerDimVal.textContent = v + '%';
+        applyTheme({ centerDim: v });
+      });
+    }
+    const centerBlurSlider = container.querySelector('#agy-centerblur-slider');
+    const centerBlurVal = container.querySelector('#agy-centerblur-val');
+    if (centerBlurSlider) {
+      centerBlurSlider.addEventListener('input', (e) => {
+        const v = parseInt(e.target.value, 10);
+        if (centerBlurVal) centerBlurVal.textContent = v + 'px';
+        applyTheme({ centerBlur: v });
       });
     }
 
