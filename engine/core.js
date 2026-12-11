@@ -31,6 +31,11 @@
   const STORAGE_SLIDESHOW_SHUFFLE = 'agy_slideshow_shuffle_v3';
   const STORAGE_SLIDESHOW_FOLDER = 'agy_slideshow_folder_v3';
   const STORAGE_SLIDESHOW_FX = 'agy_slideshow_fx_v3';
+  const STORAGE_ASCII_MODE = 'agy_ascii_mode_v3';
+  const STORAGE_ASCII_DENSITY = 'agy_ascii_density_v3';
+  const STORAGE_ASCII_COLOR = 'agy_ascii_color_v3';
+  const STORAGE_SCENE_ID = 'agy_scene_id_v3';
+  const STORAGE_SCENE_PAUSED = 'agy_scene_paused_v3';
   const STORAGE_COMP_BG = 'agy_comp_bg_v3';
 
   // Promise bridge to local theme_daemon.js for zero-copy local folder reading
@@ -62,6 +67,461 @@
       }, timeoutMs);
     });
   }
+  const ASCII_GLYPHS = {
+    katakana: ' ･ｰ｡+=*ﾅﾓﾐｼｶｷｸｹｺｻｽｾｿﾀﾁﾂﾃﾄﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾑﾒﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ#',
+    ascii: ' .\'`^",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@',
+    braille: ' ⠁⠂⠃⠄⠅⠆⠇⠈⠉⠊⠋⠌⠍⠎⠏⠐⠑⠒⠓⠔⠕⠖⠗⠘⠙⠚⠛⠜⠝⠞⠟⠠⠡⠢⠣⠤⠥⠦⠧⠨⠩⠪⠫⠬⠭⠮⠯⠰⠱⠲⠳⠴⠵⠶⠷⠸⠹⠺⠻⠼⠽⠾⠿⣿',
+    blocks: ' ·∙░▒▓█'
+  };
+  const ASCII_CELL_PX = { ultra: 6, fine: 8, normal: 11, chunky: 16 };
+  const DARK_SCENES = [
+    { id: 'none', name: 'Wallpaper / Slideshow', tag: 'Photo' },
+    { id: 'digital_rain', name: 'Katakana Digital Rain', tag: 'Matrix' },
+    { id: 'tokyo_rain', name: 'Tokyo Night Rain', tag: 'Cyber' },
+    { id: 'aurora', name: 'Aurora Borealis', tag: 'Night' },
+    { id: 'black_hole', name: 'Black Hole', tag: 'Space' },
+    { id: 'sakura_night', name: 'Sakura Midnight', tag: 'Zen' },
+    { id: 'koi_pond', name: 'Koi Pond', tag: 'Zen' },
+    { id: 'cyber_synthwave', name: 'Cyber Synthwave', tag: 'Neon' },
+    { id: 'jellyfish', name: 'Abyssal Jellyfish', tag: 'Ocean' }
+  ];
+
+  // Ultra-detailed Photo -> Katakana/ASCII/Braille/Blocks baker (0% idle GPU/CPU, LRU cached)
+  function getPrebakedAsciiWallpaper(wpUrl, mode, density, colorMode, primaryHex, secondaryHex, onReady) {
+    if (!wpUrl || !mode || mode === 'off' || !ASCII_GLYPHS[mode]) return wpUrl;
+    window.__AGY_ASCII_CACHE__ = window.__AGY_ASCII_CACHE__ || new Map();
+    const key = `${wpUrl.slice(0, 64)}|${wpUrl.length}|${mode}|${density}|${colorMode}|${primaryHex}|${secondaryHex}`;
+    if (window.__AGY_ASCII_CACHE__.has(key)) return window.__AGY_ASCII_CACHE__.get(key);
+    window.__AGY_ASCII_PENDING__ = window.__AGY_ASCII_PENDING__ || new Set();
+    if (window.__AGY_ASCII_PENDING__.has(key)) return wpUrl;
+    window.__AGY_ASCII_PENDING__.add(key);
+
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const natW = img.naturalWidth || 1920;
+        const natH = img.naturalHeight || 1080;
+        const maxW = 1920;
+        const scale = natW > maxW ? maxW / natW : 1;
+        const outW = Math.max(320, Math.round(natW * scale));
+        const outH = Math.max(180, Math.round(natH * scale));
+        const cell = ASCII_CELL_PX[density] || 6;
+        const cols = Math.max(40, Math.floor(outW / cell));
+        const rows = Math.max(24, Math.floor(outH / cell));
+
+        const sampC = document.createElement('canvas');
+        sampC.width = cols;
+        sampC.height = rows;
+        const sctx = sampC.getContext('2d', { willReadFrequently: true });
+        if (!sctx) return;
+        sctx.drawImage(img, 0, 0, cols, rows);
+        const data = sctx.getImageData(0, 0, cols, rows).data;
+
+        const outC = document.createElement('canvas');
+        outC.width = outW;
+        outC.height = outH;
+        const ctx = outC.getContext('2d');
+        if (!ctx) return;
+
+        ctx.fillStyle = '#050508';
+        ctx.fillRect(0, 0, outW, outH);
+        // Subtle 14% photo underlay in Ultra/Fine modes preserves razor-sharp facial/edge readability
+        if (density === 'ultra' || density === 'fine') {
+          ctx.globalAlpha = density === 'ultra' ? 0.16 : 0.10;
+          ctx.drawImage(img, 0, 0, outW, outH);
+          ctx.globalAlpha = 1.0;
+        }
+
+        const ramp = ASCII_GLYPHS[mode];
+        const rLen = ramp.length - 1;
+        const pRgb = hexToRgb(primaryHex) || [244, 63, 94];
+        const sRgb = hexToRgb(secondaryHex) || [253, 164, 175];
+        const fontPx = Math.max(6, Math.round(cell * 1.15));
+        ctx.font = `600 ${fontPx}px Consolas, "Cascadia Mono", "MS Gothic", monospace`;
+        ctx.textBaseline = 'top';
+
+        const cellW = outW / cols;
+        const cellH = outH / rows;
+
+        for (let y = 0; y < rows; y++) {
+          const py = y * cellH;
+          for (let x = 0; x < cols; x++) {
+            const idx = (y * cols + x) * 4;
+            const r = data[idx];
+            const g = data[idx + 1];
+            const b = data[idx + 2];
+            const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+            if (lum < 0.03) continue;
+            const chIdx = Math.min(rLen, Math.max(1, Math.round(Math.pow(lum, 0.88) * rLen)));
+            const ch = ramp[chIdx];
+            if (colorMode === 'tint') {
+              const t = Math.min(1, lum * 1.35);
+              const cr = Math.min(255, Math.round(pRgb[0] * (1 - t * 0.5) + sRgb[0] * t * 0.85 + 25 * t));
+              const cg = Math.min(255, Math.round(pRgb[1] * (1 - t * 0.5) + sRgb[1] * t * 0.85 + 25 * t));
+              const cb = Math.min(255, Math.round(pRgb[2] * (1 - t * 0.5) + sRgb[2] * t * 0.85 + 25 * t));
+              ctx.fillStyle = `rgb(${cr},${cg},${cb})`;
+            } else {
+              const boost = 1.24;
+              ctx.fillStyle = `rgb(${Math.min(255, Math.round(r * boost))},${Math.min(255, Math.round(g * boost))},${Math.min(255, Math.round(b * boost))})`;
+            }
+            ctx.fillText(ch, x * cellW, py);
+          }
+        }
+
+        const baked = outC.toDataURL('image/webp', 0.88);
+        if (window.__AGY_ASCII_CACHE__.size >= 4) {
+          const firstKey = window.__AGY_ASCII_CACHE__.keys().next().value;
+          window.__AGY_ASCII_CACHE__.delete(firstKey);
+        }
+        window.__AGY_ASCII_CACHE__.set(key, baked);
+        window.__AGY_ASCII_PENDING__.delete(key);
+        if (onReady) onReady(baked);
+      } catch (e) {
+        window.__AGY_ASCII_PENDING__.delete(key);
+      }
+    };
+    img.onerror = () => window.__AGY_ASCII_PENDING__.delete(key);
+    img.src = wpUrl;
+    return wpUrl;
+  }
+
+  // 1-Click Auto Palette Extractor from current wallpaper
+  function extractWallpaperPalette(wpUrl, callback) {
+    if (!wpUrl) return;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const c = document.createElement('canvas');
+        c.width = 64;
+        c.height = 36;
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, 64, 36);
+        const d = ctx.getImageData(0, 0, 64, 36).data;
+        let bestSat = -1, pR = 244, pG = 63, pB = 94;
+        let bestHi = -1, sR = 253, sG = 164, sB = 175;
+        let sumR = 0, sumG = 0, sumB = 0, cnt = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          const r = d[i], g = d[i + 1], b = d[i + 2];
+          const max = Math.max(r, g, b), min = Math.min(r, g, b);
+          const sat = max > 0 ? (max - min) / max : 0;
+          const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+          if (lum > 0.16 && lum < 0.78 && sat > bestSat) {
+            bestSat = sat; pR = r; pG = g; pB = b;
+          }
+          if (lum > 0.55 && lum < 0.94 && (sat * 0.7 + lum * 0.3) > bestHi) {
+            bestHi = sat * 0.7 + lum * 0.3; sR = r; sG = g; sB = b;
+          }
+          sumR += r; sumG += g; sumB += b; cnt++;
+        }
+        const toHex = (r, g, b) => '#' + [r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+        const tR = Math.round((sumR / Math.max(1, cnt)) * 0.16);
+        const tG = Math.round((sumG / Math.max(1, cnt)) * 0.14);
+        const tB = Math.round((sumB / Math.max(1, cnt)) * 0.16);
+        callback({
+          customPrimary: toHex(pR, pG, pB),
+          customSecondary: toHex(sR, sG, sB),
+          customTint: toHex(tR, tG, tB)
+        });
+      } catch (e) {}
+    };
+    img.src = wpUrl;
+  }
+
+  // 8 Popular Dark Procedural Animated ASCII/Katakana Scenes (capped 24fps, auto-pause on hidden/paused)
+  function syncDarkSceneEngine(st, mainTheme) {
+    const shell = document.querySelector('.agy-shell');
+    const stopScene = () => {
+      if (window.__AGY_SCENE_RAF__) {
+        cancelAnimationFrame(window.__AGY_SCENE_RAF__);
+        window.__AGY_SCENE_RAF__ = 0;
+      }
+      const old = document.getElementById('agy-scene-canvas');
+      if (old) old.remove();
+      window.__AGY_SCENE_KEY__ = '';
+    };
+
+    if (!shell || !st.wpEnabled || !st.sceneId || st.sceneId === 'none') {
+      stopScene();
+      return;
+    }
+
+    const glyphKey = st.asciiMode && st.asciiMode !== 'off' && ASCII_GLYPHS[st.asciiMode] ? st.asciiMode : 'katakana';
+    const cellPx = st.asciiDensity === 'ultra' ? 9 : (st.asciiDensity === 'fine' ? 11 : (st.asciiDensity === 'chunky' ? 17 : 13));
+    const sceneKey = `${st.sceneId}|${glyphKey}|${cellPx}|${st.dimming}|${mainTheme.primary}|${mainTheme.secondary}|${mainTheme.overlayRgb}|${st.scenePaused}`;
+    if (window.__AGY_SCENE_KEY__ === sceneKey && document.getElementById('agy-scene-canvas')) return;
+
+    stopScene();
+    window.__AGY_SCENE_KEY__ = sceneKey;
+
+    const canvas = document.createElement('canvas');
+    canvas.id = 'agy-scene-canvas';
+    canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:0;pointer-events:none;';
+    shell.prepend(canvas);
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+
+    const ramp = ASCII_GLYPHS[glyphKey];
+    const pRgb = hexToRgb(mainTheme.primary) || [52, 211, 153];
+    const sRgb = hexToRgb(mainTheme.secondary) || [56, 189, 248];
+    const ovStr = mainTheme.overlayRgb || '6, 8, 12';
+    const dimAlpha = Math.min(0.85, Math.max(0.05, ((st.dimming - 15) / 85) * 0.72));
+
+    let cols = 100, rows = 56, cw = 1280, ch = 720;
+    const drops = [];
+    const petals = [];
+    const resize = () => {
+      const r = shell.getBoundingClientRect();
+      cw = Math.max(320, Math.round(r.width));
+      ch = Math.max(200, Math.round(r.height));
+      canvas.width = cw;
+      canvas.height = ch;
+      cols = Math.max(30, Math.floor(cw / cellPx));
+      rows = Math.max(18, Math.floor(ch / cellPx));
+      drops.length = 0;
+      for (let i = 0; i < cols; i++) {
+        drops.push({ y: Math.random() * rows, spd: 0.35 + Math.random() * 0.85, len: 8 + Math.floor(Math.random() * 18), seed: Math.random() * 100 });
+      }
+      petals.length = 0;
+      for (let i = 0; i < 48; i++) {
+        petals.push({ x: Math.random() * cols, y: Math.random() * rows, vx: -0.18 - Math.random() * 0.25, vy: 0.12 + Math.random() * 0.18, ph: Math.random() * 6.28 });
+      }
+    };
+    resize();
+
+    const hash2 = (x, y) => {
+      let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263);
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+    };
+
+    const drawFrame = (t) => {
+      ctx.fillStyle = `rgb(${ovStr})`;
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.font = `600 ${Math.round(cellPx * 0.95)}px Consolas, "Cascadia Mono", "MS Gothic", monospace`;
+      ctx.textBaseline = 'top';
+
+      const id = st.sceneId;
+      if (id === 'digital_rain') {
+        for (let x = 0; x < cols; x++) {
+          const d = drops[x];
+          const headY = ((d.y + t * d.spd * 12) % (rows + d.len)) - d.len * 0.2;
+          for (let k = 0; k < d.len; k++) {
+            const ry = Math.floor(headY - k);
+            if (ry < 0 || ry >= rows) continue;
+            const fade = 1 - k / d.len;
+            const ch = ramp[1 + Math.floor(hash2(x + Math.floor(t * 4), ry + Math.floor(d.seed)) * (ramp.length - 1))];
+            if (k === 0) ctx.fillStyle = '#eafff5';
+            else ctx.fillStyle = `rgba(${pRgb[0]},${pRgb[1]},${pRgb[2]},${(fade * 0.85).toFixed(2)})`;
+            ctx.fillText(ch, x * cellPx, ry * cellPx);
+          }
+        }
+      } else if (id === 'tokyo_rain') {
+        // Dark neon skyline + glowing apartment windows + angled rain
+        for (let x = 0; x < cols; x++) {
+          const bH = Math.floor(rows * (0.28 + 0.42 * hash2(Math.floor(x / 5), 11)));
+          const topY = rows - bH;
+          for (let y = topY; y < rows; y++) {
+            const isWin = (x % 2 === 0) && (y % 2 === 0) && hash2(x, y) > 0.62;
+            if (isWin) {
+              const neon = hash2(x, y + 7) > 0.5;
+              ctx.fillStyle = neon ? `rgba(${sRgb[0]},${sRgb[1]},${sRgb[2]},0.75)` : `rgba(${pRgb[0]},${pRgb[1]},${pRgb[2]},0.72)`;
+              ctx.fillText('▪', x * cellPx, y * cellPx);
+            } else if (y === topY) {
+              ctx.fillStyle = `rgba(${pRgb[0]},${pRgb[1]},${pRgb[2]},0.35)`;
+              ctx.fillText('─', x * cellPx, y * cellPx);
+            }
+          }
+        }
+        ctx.fillStyle = `rgba(${sRgb[0]},${sRgb[1]},${sRgb[2]},0.48)`;
+        for (let i = 0; i < cols * 1.4; i++) {
+          const rx = ((hash2(i, 3) * cols - t * 9) % cols + cols) % cols;
+          const ry = ((hash2(i, 9) * rows + t * 28) % rows);
+          ctx.fillText('/', Math.floor(rx) * cellPx, Math.floor(ry) * cellPx);
+        }
+      } else if (id === 'aurora') {
+        for (let y = 0; y < rows; y++) {
+          const ny = y / rows;
+          for (let x = 0; x < cols; x++) {
+            const nx = x / cols;
+            const wave = Math.sin(nx * 5.2 + t * 0.65) * 0.14 + Math.sin(nx * 11.0 - t * 0.4) * 0.06;
+            const band = Math.exp(-Math.pow((ny - (0.34 + wave)) * 5.5, 2));
+            const band2 = Math.exp(-Math.pow((ny - (0.48 - wave * 0.8)) * 6.2, 2));
+            const v = Math.min(1, band * 0.85 + band2 * 0.65);
+            if (v > 0.14) {
+              const ch = ramp[Math.min(ramp.length - 1, Math.floor(v * (ramp.length - 1)))];
+              const mix = band / Math.max(0.01, band + band2);
+              const r = Math.round(45 * mix + 167 * (1 - mix));
+              const g = Math.round(235 * mix + 95 * (1 - mix));
+              const b = Math.round(170 * mix + 250 * (1 - mix));
+              ctx.fillStyle = `rgba(${r},${g},${b},${(v * 0.85).toFixed(2)})`;
+              ctx.fillText(ch, x * cellPx, y * cellPx);
+            } else if (ny < 0.72 && hash2(x, y) > 0.992) {
+              ctx.fillStyle = `rgba(226,232,240,${(0.4 + 0.5 * Math.sin(t * 2 + x)).toFixed(2)})`;
+              ctx.fillText('·', x * cellPx, y * cellPx);
+            }
+          }
+        }
+      } else if (id === 'black_hole') {
+        const cx = cols * 0.5, cy = rows * 0.5;
+        const asp = cw / Math.max(1, ch);
+        for (let y = 0; y < rows; y++) {
+          for (let x = 0; x < cols; x++) {
+            const dx = ((x - cx) / (cols * 0.5)) * asp;
+            const dy = (y - cy) / (rows * 0.5);
+            const r = Math.hypot(dx, dy);
+            if (r < 0.22) continue;
+            const ang = Math.atan2(dy, dx);
+            const disk = Math.exp(-Math.pow((r - 0.42) * 5.2, 2)) * (0.55 + 0.45 * Math.sin(ang * 3 - t * 2.2 + r * 12));
+            const ring = Math.exp(-Math.pow((r - 0.24) * 18.0, 2));
+            const v = Math.min(1, disk + ring * 0.95);
+            if (v > 0.12) {
+              const ch = ramp[Math.min(ramp.length - 1, Math.floor(v * (ramp.length - 1)))];
+              ctx.fillStyle = ring > 0.45
+                ? `rgba(255,236,195,${Math.min(1, v).toFixed(2)})`
+                : `rgba(${Math.round(251 * v + 120 * (1 - v))},${Math.round(146 * v + 30 * (1 - v))},${Math.round(60 * v + 40 * (1 - v))},${(v * 0.88).toFixed(2)})`;
+              ctx.fillText(ch, x * cellPx, y * cellPx);
+            } else if (hash2(x, y) > 0.994) {
+              ctx.fillStyle = 'rgba(203,213,225,0.45)';
+              ctx.fillText('.', x * cellPx, y * cellPx);
+            }
+          }
+        }
+      } else if (id === 'sakura_night') {
+        // Moon + swaying dark branches + drifting pink sakura petals
+        const mx = cols * 0.78, my = rows * 0.22;
+        for (let y = 0; y < rows; y++) {
+          for (let x = 0; x < cols; x++) {
+            const dMoon = Math.hypot((x - mx) * 0.85, y - my);
+            if (dMoon < 5.5) {
+              ctx.fillStyle = dMoon < 4.2 ? 'rgba(254,243,199,0.75)' : 'rgba(254,243,199,0.22)';
+              ctx.fillText(dMoon < 4.2 ? '░' : '·', x * cellPx, y * cellPx);
+            }
+          }
+        }
+        // Branch silhouette top-left
+        for (let x = 0; x < cols * 0.55; x++) {
+          const sway = Math.sin(t * 0.9 + x * 0.08) * 0.8;
+          const by = Math.floor(rows * 0.08 + Math.pow(x / (cols * 0.55), 1.4) * rows * 0.28 + sway);
+          ctx.fillStyle = 'rgba(120,78,86,0.75)';
+          ctx.fillText('═', x * cellPx, by * cellPx);
+          if (x % 3 === 0) {
+            ctx.fillStyle = 'rgba(244,114,182,0.85)';
+            ctx.fillText('✿', x * cellPx, (by - 1) * cellPx);
+          }
+        }
+        for (let i = 0; i < petals.length; i++) {
+          const p = petals[i];
+          const px = ((p.x + t * p.vx * 8 + Math.sin(t + p.ph) * 2) % cols + cols) % cols;
+          const py = ((p.y + t * p.vy * 8) % rows + rows) % rows;
+          ctx.fillStyle = i % 2 === 0 ? 'rgba(249,168,212,0.82)' : 'rgba(244,114,182,0.68)';
+          ctx.fillText(i % 3 === 0 ? '❀' : '･', Math.floor(px) * cellPx, Math.floor(py) * cellPx);
+        }
+      } else if (id === 'koi_pond') {
+        const kois = [
+          { cx: cols * (0.5 + 0.28 * Math.cos(t * 0.35)), cy: rows * (0.5 + 0.25 * Math.sin(t * 0.45)), ang: t * 0.45 + 1.5, col: 'rgba(251,146,60,0.88)' },
+          { cx: cols * (0.5 - 0.30 * Math.cos(t * 0.28 + 2)), cy: rows * (0.48 + 0.28 * Math.sin(t * 0.32 + 1)), ang: -t * 0.32, col: 'rgba(248,250,252,0.82)' },
+          { cx: cols * (0.52 + 0.22 * Math.sin(t * 0.4 + 4)), cy: rows * (0.52 - 0.24 * Math.cos(t * 0.38 + 2)), ang: t * 0.38 + 3, col: 'rgba(244,63,94,0.82)' }
+        ];
+        // Subtle water ripples
+        for (let r = 0; r < 3; r++) {
+          const rx = cols * (0.25 + r * 0.25), ry = rows * (0.3 + (r % 2) * 0.4);
+          const rad = ((t * 4 + r * 6) % 18) + 2;
+          const alpha = Math.max(0, (1 - rad / 20) * 0.35);
+          ctx.fillStyle = `rgba(${sRgb[0]},${sRgb[1]},${sRgb[2]},${alpha.toFixed(2)})`;
+          for (let a = 0; a < 24; a++) {
+            const th = (a / 24) * 6.283;
+            ctx.fillText('~', Math.floor(rx + Math.cos(th) * rad * 1.4) * cellPx, Math.floor(ry + Math.sin(th) * rad * 0.85) * cellPx);
+          }
+        }
+        kois.forEach((k) => {
+          ctx.fillStyle = k.col;
+          for (let seg = 0; seg < 7; seg++) {
+            const wag = Math.sin(t * 5 - seg * 0.7) * 0.55 * (seg / 6);
+            const px = Math.floor(k.cx - Math.cos(k.ang + wag) * seg * 1.15);
+            const py = Math.floor(k.cy - Math.sin(k.ang + wag) * seg * 0.75);
+            ctx.fillText(seg < 2 ? '@' : (seg < 5 ? 'O' : '~'), px * cellPx, py * cellPx);
+          }
+        });
+      } else if (id === 'cyber_synthwave') {
+        const horiz = Math.floor(rows * 0.54);
+        const cx = cols * 0.5;
+        // Retrowave sun
+        for (let y = Math.floor(rows * 0.14); y < horiz; y++) {
+          for (let x = Math.floor(cx - 14); x < Math.floor(cx + 14); x++) {
+            const d = Math.hypot((x - cx) * 0.75, y - horiz + 4);
+            if (d < 10 && (y % 2 === 0 || y < horiz - 5)) {
+              const frac = (y - rows * 0.14) / Math.max(1, horiz - rows * 0.14);
+              ctx.fillStyle = `rgba(251,${Math.round(191 - frac * 120)},${Math.round(60 + frac * 90)},0.85)`;
+              ctx.fillText('▓', x * cellPx, y * cellPx);
+            }
+          }
+        }
+        // Perspective scrolling neon grid
+        for (let y = horiz; y < rows; y++) {
+          const depth = (y - horiz + 1) / Math.max(1, rows - horiz);
+          const isHLine = Math.floor(((1 / Math.max(0.08, depth)) + t * 2.5) * 1.6) % 3 === 0;
+          for (let x = 0; x < cols; x++) {
+            const gx = ((x - cx) / Math.max(0.12, depth * 1.8));
+            const isVLine = Math.abs(gx - Math.round(gx / 6) * 6) < 0.35;
+            if (isHLine || isVLine) {
+              ctx.fillStyle = isVLine ? `rgba(56,189,248,${(0.25 + depth * 0.6).toFixed(2)})` : `rgba(236,72,153,${(0.2 + depth * 0.55).toFixed(2)})`;
+              ctx.fillText(isHLine && isVLine ? '+' : (isHLine ? '─' : '|'), x * cellPx, y * cellPx);
+            }
+          }
+        }
+      } else if (id === 'jellyfish') {
+        const jellies = [
+          { x: cols * 0.22, y: rows * 0.42, ph: 0, sz: 6, col: 'rgba(56,189,248,0.82)' },
+          { x: cols * 0.76, y: rows * 0.58, ph: 2.1, sz: 5, col: 'rgba(192,132,252,0.82)' },
+          { x: cols * 0.48, y: rows * 0.32, ph: 4.2, sz: 4.5, col: 'rgba(244,114,182,0.78)' }
+        ];
+        jellies.forEach((j) => {
+          const pulse = Math.sin(t * 1.8 + j.ph);
+          const jy = ((j.y - t * 1.4 + pulse * 1.2) % (rows + 14) + (rows + 14)) % (rows + 14) - 6;
+          ctx.fillStyle = j.col;
+          for (let dy = -j.sz; dy <= 0; dy++) {
+            for (let dx = -j.sz; dx <= j.sz; dx++) {
+              const e = (dx / (j.sz * (1 + pulse * 0.14))) ** 2 + (dy / (j.sz * 0.75)) ** 2;
+              if (e <= 1 && e >= 0.45) {
+                ctx.fillText(ramp[Math.min(ramp.length - 1, Math.floor((1 - e) * ramp.length + 3))], Math.floor(j.x + dx) * cellPx, Math.floor(jy + dy) * cellPx);
+              }
+            }
+          }
+          for (let tent = -2; tent <= 2; tent++) {
+            for (let s = 1; s <= 9; s++) {
+              const tx = j.x + tent * 1.6 + Math.sin(t * 2.5 - s * 0.45 + j.ph) * 1.1;
+              ctx.fillText('~', Math.floor(tx) * cellPx, Math.floor(jy + s) * cellPx);
+            }
+          }
+        });
+      }
+
+      // Apply user dimming scrim cleanly on top
+      if (dimAlpha > 0.02) {
+        ctx.fillStyle = `rgba(${ovStr}, ${dimAlpha.toFixed(2)})`;
+        ctx.fillRect(0, 0, cw, ch);
+      }
+    };
+
+    let lastTs = 0;
+    const interval = 1000 / 24; // 24fps cap -> ultra-low CPU
+    const startTs = performance.now();
+    drawFrame(0);
+
+    const loop = (now) => {
+      if (window.__AGY_SCENE_KEY__ !== sceneKey) return;
+      if (!document.hidden && !st.scenePaused && now - lastTs >= interval) {
+        lastTs = now;
+        drawFrame((now - startTs) / 1000);
+      }
+      window.__AGY_SCENE_RAF__ = requestAnimationFrame(loop);
+    };
+    window.__AGY_SCENE_RAF__ = requestAnimationFrame(loop);
+  }
+
   window.__AGY_FOLDER_FILES__ = window.__AGY_FOLDER_FILES__ || [];
 
   // Rank #1: Pure Vanilla WebGL1 Organic Pixel/Noise Dissolve (0% idle GPU, auto-frees textures & canvas)
@@ -279,8 +739,15 @@
 
   window.__AGY_WP_HISTORY__ = window.__AGY_WP_HISTORY__ || [];
   function stepSlideshow(delta = 1) {
-    const fList = window.__AGY_FOLDER_FILES__ || [];
     const cur = getState();
+    if (cur.sceneId && cur.sceneId !== 'none') {
+      const ids = DARK_SCENES.filter(s => s.id !== 'none').map(s => s.id);
+      const curPos = Math.max(0, ids.indexOf(cur.sceneId));
+      const nextScene = ids[((curPos + delta) % ids.length + ids.length) % ids.length];
+      applyTheme({ sceneId: nextScene, wpEnabled: true });
+      return;
+    }
+    const fList = window.__AGY_FOLDER_FILES__ || [];
     if (fList.length > 0) {
       let nextIdx;
       if (delta < 0 && window.__AGY_WP_HISTORY__.length > 0) {
@@ -309,10 +776,11 @@
   function syncTopBarWpPlayIcon() {
     const btn = document.getElementById('agy-topbar-wp-play');
     if (!btn) return;
-    const isOn = getState().slideshowOn;
-    btn.title = isOn ? 'Pause Wallpaper Slideshow' : 'Resume Wallpaper Slideshow';
+    const st = getState();
+    const isPlaying = (st.sceneId && st.sceneId !== 'none') ? !st.scenePaused : st.slideshowOn;
+    btn.title = isPlaying ? 'Pause Wallpaper / Scene' : 'Resume Wallpaper / Scene';
     btn.setAttribute('aria-label', btn.title);
-    btn.innerHTML = isOn
+    btn.innerHTML = isPlaying
       ? '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>'
       : '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
   }
@@ -598,6 +1066,11 @@
     const slideshowFx = localStorage.getItem(STORAGE_SLIDESHOW_FX) !== null
       ? localStorage.getItem(STORAGE_SLIDESHOW_FX) !== 'false'
       : (init.slideshowFx !== undefined ? Boolean(init.slideshowFx) : true);
+    const asciiMode = localStorage.getItem(STORAGE_ASCII_MODE) || init.asciiMode || 'off';
+    const asciiDensity = localStorage.getItem(STORAGE_ASCII_DENSITY) || init.asciiDensity || 'ultra';
+    const asciiColor = localStorage.getItem(STORAGE_ASCII_COLOR) || init.asciiColor || 'true';
+    const sceneId = localStorage.getItem(STORAGE_SCENE_ID) || init.sceneId || 'none';
+    const scenePaused = localStorage.getItem(STORAGE_SCENE_PAUSED) === 'true';
     const compBg = localStorage.getItem(STORAGE_COMP_BG) || init.compBg || '';
     const compBorder = localStorage.getItem(STORAGE_COMP_BORDER) || init.compBorder || '';
     const compRadius = parseFiniteInt(localStorage.getItem(STORAGE_COMP_RADIUS) ?? init.compRadius, 16);
@@ -617,6 +1090,7 @@
       userAvatar, agentAvatar, glassBlur, sideDim, centerDim, centerBlur, avatarSize, avatarRadius,
       wpPosX, wpPosY, wpZoom, wpBlur, customPrimary, customSecondary, customTint,
       slideshowOn, slideshowSec, slideshowIdx, slideshowShuffle, slideshowFolder, slideshowFx,
+      asciiMode, asciiDensity, asciiColor, sceneId, scenePaused,
       compBg, compBorder, compRadius, compOpacity, compGlow,
       userBubBg, userBubText, userBubOpacity, userBorderless, aiBubBg, aiBubOpacity, aiBorderless
     };
@@ -876,6 +1350,11 @@
       if (overrides.slideshowShuffle !== undefined) localStorage.setItem(STORAGE_SLIDESHOW_SHUFFLE, String(overrides.slideshowShuffle));
       if (overrides.slideshowFolder !== undefined) localStorage.setItem(STORAGE_SLIDESHOW_FOLDER, overrides.slideshowFolder);
       if (overrides.slideshowFx !== undefined) localStorage.setItem(STORAGE_SLIDESHOW_FX, String(overrides.slideshowFx));
+      if (overrides.asciiMode !== undefined) localStorage.setItem(STORAGE_ASCII_MODE, overrides.asciiMode);
+      if (overrides.asciiDensity !== undefined) localStorage.setItem(STORAGE_ASCII_DENSITY, overrides.asciiDensity);
+      if (overrides.asciiColor !== undefined) localStorage.setItem(STORAGE_ASCII_COLOR, overrides.asciiColor);
+      if (overrides.sceneId !== undefined) localStorage.setItem(STORAGE_SCENE_ID, overrides.sceneId);
+      if (overrides.scenePaused !== undefined) localStorage.setItem(STORAGE_SCENE_PAUSED, String(overrides.scenePaused));
       if (overrides.compBg !== undefined) localStorage.setItem(STORAGE_COMP_BG, overrides.compBg);
       if (overrides.compBorder !== undefined) localStorage.setItem(STORAGE_COMP_BORDER, overrides.compBorder);
       if (overrides.compRadius !== undefined) localStorage.setItem(STORAGE_COMP_RADIUS, String(overrides.compRadius));
@@ -990,9 +1469,16 @@
     }
 
     const rawWpUrl = window.__AGY_RUNTIME_WP__ || st.customWp || mainTheme.wallpaper || '';
-    const wpUrl = st.wpBlur > 0
-      ? getPrebakedWallpaper(rawWpUrl, st.wpBlur, () => applyTheme())
+    const isSceneActive = Boolean(st.wpEnabled && st.sceneId && st.sceneId !== 'none');
+    const asciiWpUrl = (!isSceneActive && st.asciiMode && st.asciiMode !== 'off')
+      ? getPrebakedAsciiWallpaper(rawWpUrl, st.asciiMode, st.asciiDensity, st.asciiColor, mainTheme.primary, mainTheme.secondary || mainTheme.primary, () => applyTheme())
       : rawWpUrl;
+    const wpUrl = isSceneActive
+      ? ''
+      : (st.wpBlur > 0
+        ? getPrebakedWallpaper(asciiWpUrl, st.wpBlur, () => applyTheme())
+        : asciiWpUrl);
+    syncDarkSceneEngine(st, mainTheme);
     syncSlideshowTimer(st);
     syncTopBarWpPlayIcon();
 
@@ -1021,7 +1507,9 @@
       : '';
 
     let bgLayers = '';
-    if (wpUrl) {
+    if (isSceneActive) {
+      bgLayers = 'none';
+    } else if (wpUrl) {
       bgLayers = mainTheme.clearBackdrop
         ? `linear-gradient(180deg, rgba(${overlayRgb}, ${overlayAlpha}) 0%, rgba(${overlayRgb}, ${overlayAlpha}) 100%), url("${wpUrl}")`
         : `radial-gradient(circle at 75% 40%, ${mainTheme.glow} 0%, transparent 65%)${secondaryGlowStop}, linear-gradient(180deg, rgba(${overlayRgb}, ${overlayAlpha * 0.85}) 0%, rgba(${overlayRgb}, ${overlayAlpha}) 100%), url("${wpUrl}")`;
@@ -1852,6 +2340,13 @@
       cancelAnimationFrame(window.__AGY_SHELL_RAF__);
       window.__AGY_SHELL_RAF__ = 0;
     }
+    if (window.__AGY_SCENE_RAF__) {
+      cancelAnimationFrame(window.__AGY_SCENE_RAF__);
+      window.__AGY_SCENE_RAF__ = 0;
+    }
+    window.__AGY_SCENE_KEY__ = '';
+    const staleScene = document.getElementById('agy-scene-canvas');
+    if (staleScene) staleScene.remove();
     if (window.__AGY_MODAL_OBSERVER__) {
       try { window.__AGY_MODAL_OBSERVER__.disconnect(); } catch (e) {}
       window.__AGY_MODAL_OBSERVER__ = null;
@@ -2112,6 +2607,7 @@
                 Glass Tint
                 <input id="agy-color-tint" type="color" value="${activeTintHex}" style="width: 28px; height: 24px; border: 1px solid ${mBorder}; border-radius: 6px; background: transparent; cursor: pointer; padding: 0;" />
               </label>
+              <button id="agy-auto-palette-btn" type="button" title="Extract matching Primary, Secondary & Glass Tint colors from the active wallpaper" style="padding: 4px 10px; border-radius: 7px; background: ${mainTheme.primary}; color: ${primaryBtnText}; font-weight: 600; border: 1px solid ${mBorder}; font-size: 11.5px; cursor: pointer;">Auto Palette</button>
               <button id="agy-color-reset" type="button" style="padding: 4px 10px; border-radius: 7px; background: ${mBtnBg}; border: 1px solid ${mBorder}; color: ${mText}; font-size: 11.5px; cursor: pointer;">Reset Colors</button>
             </div>
           </div>
@@ -2220,6 +2716,49 @@
           </div>
           <div id="agy-folder-status" style="font-size: 11.5px; color: ${mMuted}; display: ${(window.__AGY_FOLDER_FILES__ || []).length > 0 ? 'block' : 'none'};">
             ${(window.__AGY_FOLDER_FILES__ || []).length > 0 ? `Active folder: ${escapeHtml(st.slideshowFolder)} (${(window.__AGY_FOLDER_FILES__ || []).length} images, zero-copy)` : ''}
+          </div>
+        </div>
+
+        <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mCardBg}; border-radius: 12px; padding: 14px 20px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 10px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+            <div>
+              <div style="font-size: 14px; font-weight: 600; color: ${mText}; margin-bottom: 2px;">ASCII / Katakana Art & Dark Animated Scenes</div>
+              <div style="font-size: 12px; color: ${mMuted};">Turn any wallpaper into ultra-detailed character art (0% idle GPU) or switch to a live dark procedural scene.</div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel};">
+                Glyphs
+                <select id="agy-ascii-mode" style="padding: 4px 8px; border-radius: 7px; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; font-size: 12px; cursor: pointer;">
+                  <option value="off" ${st.asciiMode === 'off' ? 'selected' : ''}>Off (Photo)</option>
+                  <option value="katakana" ${st.asciiMode === 'katakana' ? 'selected' : ''}>Katakana</option>
+                  <option value="ascii" ${st.asciiMode === 'ascii' ? 'selected' : ''}>ASCII</option>
+                  <option value="braille" ${st.asciiMode === 'braille' ? 'selected' : ''}>Braille</option>
+                  <option value="blocks" ${st.asciiMode === 'blocks' ? 'selected' : ''}>Blocks</option>
+                </select>
+              </label>
+              <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel};">
+                Detail
+                <select id="agy-ascii-density" style="padding: 4px 8px; border-radius: 7px; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; font-size: 12px; cursor: pointer;">
+                  <option value="ultra" ${st.asciiDensity === 'ultra' ? 'selected' : ''}>Ultra Fine (6px)</option>
+                  <option value="fine" ${st.asciiDensity === 'fine' ? 'selected' : ''}>Fine (8px)</option>
+                  <option value="normal" ${st.asciiDensity === 'normal' ? 'selected' : ''}>Normal (11px)</option>
+                  <option value="chunky" ${st.asciiDensity === 'chunky' ? 'selected' : ''}>Chunky (16px)</option>
+                </select>
+              </label>
+              <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel};">
+                Color
+                <select id="agy-ascii-color" style="padding: 4px 8px; border-radius: 7px; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; font-size: 12px; cursor: pointer;">
+                  <option value="true" ${st.asciiColor === 'true' ? 'selected' : ''}>Photo Colors</option>
+                  <option value="tint" ${st.asciiColor === 'tint' ? 'selected' : ''}>Theme Tint</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px; padding-top: 8px; border-top: 1px solid ${mDivider};">
+            ${DARK_SCENES.map(sc => {
+              const active = st.sceneId === sc.id;
+              return `<button type="button" class="agy-scene-pill" data-scene="${sc.id}" style="padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: ${active ? '600' : '500'}; cursor: pointer; background: ${active ? mainTheme.primary : mBtnBg}; color: ${active ? primaryBtnText : mText}; border: 1px solid ${active ? mainTheme.primary : mBorder}; transition: opacity 0.15s ease;">${escapeHtml(sc.name)}</button>`;
+            }).join('')}
           </div>
         </div>
 
@@ -2356,6 +2895,32 @@
         applyTheme({ customWp: dataUrl, wpEnabled: true });
         const toggle = container.querySelector('#agy-wp-toggle');
         if (toggle) toggle.checked = true;
+      });
+    });
+
+    const autoPaletteBtn = container.querySelector('#agy-auto-palette-btn');
+    if (autoPaletteBtn) {
+      autoPaletteBtn.addEventListener('click', () => {
+        const cur = getState();
+        const th = THEMES[cur.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
+        const srcWp = window.__AGY_RUNTIME_WP__ || cur.customWp || th.wallpaper || '';
+        if (!srcWp) return;
+        extractWallpaperPalette(srcWp, (pal) => {
+          applyTheme(pal);
+          renderThemePanels(container);
+        });
+      });
+    }
+    const asciiModeEl = container.querySelector('#agy-ascii-mode');
+    if (asciiModeEl) asciiModeEl.addEventListener('change', (e) => applyTheme({ asciiMode: e.target.value }));
+    const asciiDensEl = container.querySelector('#agy-ascii-density');
+    if (asciiDensEl) asciiDensEl.addEventListener('change', (e) => applyTheme({ asciiDensity: e.target.value }));
+    const asciiColEl = container.querySelector('#agy-ascii-color');
+    if (asciiColEl) asciiColEl.addEventListener('change', (e) => applyTheme({ asciiColor: e.target.value }));
+    container.querySelectorAll('.agy-scene-pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        applyTheme({ sceneId: btn.dataset.scene, scenePaused: false, wpEnabled: true });
+        renderThemePanels(container);
       });
     });
 
@@ -2733,7 +3298,11 @@
       e.preventDefault();
       e.stopPropagation();
       const cur = getState();
-      applyTheme({ slideshowOn: !cur.slideshowOn });
+      if (cur.sceneId && cur.sceneId !== 'none') {
+        applyTheme({ scenePaused: !cur.scenePaused });
+      } else {
+        applyTheme({ slideshowOn: !cur.slideshowOn });
+      }
       syncTopBarWpPlayIcon();
     });
     nextBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); stepSlideshow(1); });
@@ -3004,6 +3573,13 @@
       cancelAnimationFrame(window.__AGY_SHELL_RAF__);
       window.__AGY_SHELL_RAF__ = 0;
     }
+    if (window.__AGY_SCENE_RAF__) {
+      cancelAnimationFrame(window.__AGY_SCENE_RAF__);
+      window.__AGY_SCENE_RAF__ = 0;
+    }
+    window.__AGY_SCENE_KEY__ = '';
+    const staleScene = document.getElementById('agy-scene-canvas');
+    if (staleScene) staleScene.remove();
     if (window.__AGY_SHELL_RO__) {
       try { window.__AGY_SHELL_RO__.disconnect(); } catch (e) {}
       window.__AGY_SHELL_RO__ = null;
