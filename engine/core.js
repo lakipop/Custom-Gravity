@@ -100,8 +100,23 @@
     const outH = outC.height;
     const ctx = outC.getContext('2d');
     if (!ctx) return;
+
+    // Aspect-ratio preserving cover crop (never stretches or squishes any photo)
+    const natW = img.naturalWidth || outW;
+    const natH = img.naturalHeight || outH;
+    const imgRatio = natW / Math.max(1, natH);
+    const outRatio = outW / Math.max(1, outH);
+    let sx = 0, sy = 0, sw = natW, sh = natH;
+    if (imgRatio > outRatio) {
+      sw = natH * outRatio;
+      sx = (natW - sw) * 0.5;
+    } else {
+      sh = natW / outRatio;
+      sy = (natH - sh) * 0.5;
+    }
+
     if (!opts.mode || opts.mode === 'off' || !ASCII_GLYPHS[opts.mode]) {
-      ctx.drawImage(img, 0, 0, outW, outH);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
       return;
     }
     const cell = Math.max(4, opts.cellPx || 5);
@@ -113,7 +128,7 @@
     sampC.height = rows;
     const sctx = sampC.getContext('2d', { willReadFrequently: true });
     if (!sctx) return;
-    sctx.drawImage(img, 0, 0, cols, rows);
+    sctx.drawImage(img, sx, sy, sw, sh, 0, 0, cols, rows);
     const data = sctx.getImageData(0, 0, cols, rows).data;
 
     ctx.fillStyle = '#050508';
@@ -121,7 +136,7 @@
     const clarityAlpha = Math.max(0, Math.min(0.55, (opts.clarityPct ?? 18) / 100));
     if (clarityAlpha > 0.005) {
       ctx.globalAlpha = clarityAlpha;
-      ctx.drawImage(img, 0, 0, outW, outH);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
       ctx.globalAlpha = 1.0;
     }
 
@@ -2888,7 +2903,7 @@
                 <span id="agy-ascii-boost-val" style="min-width: 38px; text-align: right; color: ${mMuted};">${st.asciiBoost}%</span>
               </label>
             </div>
-            <canvas id="agy-ascii-preview-canvas" width="640" height="190" style="width: 100%; height: 185px; border-radius: 10px; border: 1px solid ${mBorder}; background: #050508; display: block;"></canvas>
+            <canvas id="agy-ascii-preview-canvas" width="720" height="280" style="width: 100%; aspect-ratio: 720 / 280; border-radius: 10px; border: 1px solid ${mBorder}; background: #050508; display: block;"></canvas>
           </div>
 
           <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;">
