@@ -33,6 +33,9 @@
   const STORAGE_SLIDESHOW_FX = 'agy_slideshow_fx_v3';
   const STORAGE_ASCII_MODE = 'agy_ascii_mode_v3';
   const STORAGE_ASCII_DENSITY = 'agy_ascii_density_v3';
+  const STORAGE_ASCII_DETAIL = 'agy_ascii_detail_v3';
+  const STORAGE_ASCII_CLARITY = 'agy_ascii_clarity_v3';
+  const STORAGE_ASCII_BOOST = 'agy_ascii_boost_v3';
   const STORAGE_ASCII_COLOR = 'agy_ascii_color_v3';
   const STORAGE_SCENE_ID = 'agy_scene_id_v3';
   const STORAGE_SCENE_PAUSED = 'agy_scene_paused_v3';
@@ -87,11 +90,84 @@
     { id: 'jellyfish', name: 'Abyssal Jellyfish', tag: 'Ocean' }
   ];
 
+  function asciiDetailToCellPx(detailPct) {
+    const pct = Math.max(0, Math.min(100, Number.isFinite(detailPct) ? detailPct : 90));
+    return Math.max(4, Math.round(18 - (pct / 100) * 14));
+  }
+
+  function renderAsciiToCanvas(img, outC, opts) {
+    const outW = outC.width;
+    const outH = outC.height;
+    const ctx = outC.getContext('2d');
+    if (!ctx) return;
+    if (!opts.mode || opts.mode === 'off' || !ASCII_GLYPHS[opts.mode]) {
+      ctx.drawImage(img, 0, 0, outW, outH);
+      return;
+    }
+    const cell = Math.max(4, opts.cellPx || 5);
+    const cols = Math.max(36, Math.floor(outW / cell));
+    const rows = Math.max(20, Math.floor(outH / cell));
+
+    const sampC = document.createElement('canvas');
+    sampC.width = cols;
+    sampC.height = rows;
+    const sctx = sampC.getContext('2d', { willReadFrequently: true });
+    if (!sctx) return;
+    sctx.drawImage(img, 0, 0, cols, rows);
+    const data = sctx.getImageData(0, 0, cols, rows).data;
+
+    ctx.fillStyle = '#050508';
+    ctx.fillRect(0, 0, outW, outH);
+    const clarityAlpha = Math.max(0, Math.min(0.55, (opts.clarityPct ?? 18) / 100));
+    if (clarityAlpha > 0.005) {
+      ctx.globalAlpha = clarityAlpha;
+      ctx.drawImage(img, 0, 0, outW, outH);
+      ctx.globalAlpha = 1.0;
+    }
+
+    const ramp = ASCII_GLYPHS[opts.mode];
+    const rLen = ramp.length - 1;
+    const pRgb = hexToRgb(opts.primaryHex) || [244, 63, 94];
+    const sRgb = hexToRgb(opts.secondaryHex) || [253, 164, 175];
+    const boost = Math.max(0.7, Math.min(2.0, (opts.boostPct || 125) / 100));
+    const fontPx = Math.max(4, Math.round(cell * 1.18));
+    ctx.font = `600 ${fontPx}px Consolas, "Cascadia Mono", "MS Gothic", monospace`;
+    ctx.textBaseline = 'top';
+
+    const cellW = outW / cols;
+    const cellH = outH / rows;
+
+    for (let y = 0; y < rows; y++) {
+      const py = y * cellH;
+      for (let x = 0; x < cols; x++) {
+        const idx = (y * cols + x) * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        if (lum < 0.025) continue;
+        const chIdx = Math.min(rLen, Math.max(1, Math.round(Math.pow(lum, 0.86) * rLen)));
+        const ch = ramp[chIdx];
+        if (opts.colorMode === 'tint') {
+          const t = Math.min(1, lum * 1.35 * (boost / 1.25));
+          const cr = Math.min(255, Math.round(pRgb[0] * (1 - t * 0.48) + sRgb[0] * t * 0.85 + 24 * t));
+          const cg = Math.min(255, Math.round(pRgb[1] * (1 - t * 0.48) + sRgb[1] * t * 0.85 + 24 * t));
+          const cb = Math.min(255, Math.round(pRgb[2] * (1 - t * 0.48) + sRgb[2] * t * 0.85 + 24 * t));
+          ctx.fillStyle = `rgb(${cr},${cg},${cb})`;
+        } else {
+          ctx.fillStyle = `rgb(${Math.min(255, Math.round(r * boost))},${Math.min(255, Math.round(g * boost))},${Math.min(255, Math.round(b * boost))})`;
+        }
+        ctx.fillText(ch, x * cellW, py);
+      }
+    }
+  }
+
   // Ultra-detailed Photo -> Katakana/ASCII/Braille/Blocks baker (0% idle GPU/CPU, LRU cached)
-  function getPrebakedAsciiWallpaper(wpUrl, mode, density, colorMode, primaryHex, secondaryHex, onReady) {
+  function getPrebakedAsciiWallpaper(wpUrl, mode, detailPct, clarityPct, boostPct, colorMode, primaryHex, secondaryHex, onReady) {
     if (!wpUrl || !mode || mode === 'off' || !ASCII_GLYPHS[mode]) return wpUrl;
+    const cellPx = asciiDetailToCellPx(detailPct);
     window.__AGY_ASCII_CACHE__ = window.__AGY_ASCII_CACHE__ || new Map();
-    const key = `${wpUrl.slice(0, 64)}|${wpUrl.length}|${mode}|${density}|${colorMode}|${primaryHex}|${secondaryHex}`;
+    const key = `${wpUrl.slice(0, 64)}|${wpUrl.length}|${mode}|${cellPx}|${clarityPct}|${boostPct}|${colorMode}|${primaryHex}|${secondaryHex}`;
     if (window.__AGY_ASCII_CACHE__.has(key)) return window.__AGY_ASCII_CACHE__.get(key);
     window.__AGY_ASCII_PENDING__ = window.__AGY_ASCII_PENDING__ || new Set();
     if (window.__AGY_ASCII_PENDING__.has(key)) return wpUrl;
@@ -107,70 +183,13 @@
         const scale = natW > maxW ? maxW / natW : 1;
         const outW = Math.max(320, Math.round(natW * scale));
         const outH = Math.max(180, Math.round(natH * scale));
-        const cell = ASCII_CELL_PX[density] || 6;
-        const cols = Math.max(40, Math.floor(outW / cell));
-        const rows = Math.max(24, Math.floor(outH / cell));
-
-        const sampC = document.createElement('canvas');
-        sampC.width = cols;
-        sampC.height = rows;
-        const sctx = sampC.getContext('2d', { willReadFrequently: true });
-        if (!sctx) return;
-        sctx.drawImage(img, 0, 0, cols, rows);
-        const data = sctx.getImageData(0, 0, cols, rows).data;
 
         const outC = document.createElement('canvas');
         outC.width = outW;
         outC.height = outH;
-        const ctx = outC.getContext('2d');
-        if (!ctx) return;
+        renderAsciiToCanvas(img, outC, { mode, cellPx, clarityPct, boostPct, colorMode, primaryHex, secondaryHex });
 
-        ctx.fillStyle = '#050508';
-        ctx.fillRect(0, 0, outW, outH);
-        // Subtle 14% photo underlay in Ultra/Fine modes preserves razor-sharp facial/edge readability
-        if (density === 'ultra' || density === 'fine') {
-          ctx.globalAlpha = density === 'ultra' ? 0.16 : 0.10;
-          ctx.drawImage(img, 0, 0, outW, outH);
-          ctx.globalAlpha = 1.0;
-        }
-
-        const ramp = ASCII_GLYPHS[mode];
-        const rLen = ramp.length - 1;
-        const pRgb = hexToRgb(primaryHex) || [244, 63, 94];
-        const sRgb = hexToRgb(secondaryHex) || [253, 164, 175];
-        const fontPx = Math.max(6, Math.round(cell * 1.15));
-        ctx.font = `600 ${fontPx}px Consolas, "Cascadia Mono", "MS Gothic", monospace`;
-        ctx.textBaseline = 'top';
-
-        const cellW = outW / cols;
-        const cellH = outH / rows;
-
-        for (let y = 0; y < rows; y++) {
-          const py = y * cellH;
-          for (let x = 0; x < cols; x++) {
-            const idx = (y * cols + x) * 4;
-            const r = data[idx];
-            const g = data[idx + 1];
-            const b = data[idx + 2];
-            const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-            if (lum < 0.03) continue;
-            const chIdx = Math.min(rLen, Math.max(1, Math.round(Math.pow(lum, 0.88) * rLen)));
-            const ch = ramp[chIdx];
-            if (colorMode === 'tint') {
-              const t = Math.min(1, lum * 1.35);
-              const cr = Math.min(255, Math.round(pRgb[0] * (1 - t * 0.5) + sRgb[0] * t * 0.85 + 25 * t));
-              const cg = Math.min(255, Math.round(pRgb[1] * (1 - t * 0.5) + sRgb[1] * t * 0.85 + 25 * t));
-              const cb = Math.min(255, Math.round(pRgb[2] * (1 - t * 0.5) + sRgb[2] * t * 0.85 + 25 * t));
-              ctx.fillStyle = `rgb(${cr},${cg},${cb})`;
-            } else {
-              const boost = 1.24;
-              ctx.fillStyle = `rgb(${Math.min(255, Math.round(r * boost))},${Math.min(255, Math.round(g * boost))},${Math.min(255, Math.round(b * boost))})`;
-            }
-            ctx.fillText(ch, x * cellW, py);
-          }
-        }
-
-        const baked = outC.toDataURL('image/webp', 0.88);
+        const baked = outC.toDataURL('image/webp', 0.90);
         if (window.__AGY_ASCII_CACHE__.size >= 4) {
           const firstKey = window.__AGY_ASCII_CACHE__.keys().next().value;
           window.__AGY_ASCII_CACHE__.delete(firstKey);
@@ -1102,6 +1121,9 @@
       : (init.slideshowFx !== undefined ? Boolean(init.slideshowFx) : true);
     const asciiMode = localStorage.getItem(STORAGE_ASCII_MODE) || init.asciiMode || 'off';
     const asciiDensity = localStorage.getItem(STORAGE_ASCII_DENSITY) || init.asciiDensity || 'ultra';
+    const asciiDetail = parseFiniteInt(localStorage.getItem(STORAGE_ASCII_DETAIL) ?? init.asciiDetail, 90);
+    const asciiClarity = parseFiniteInt(localStorage.getItem(STORAGE_ASCII_CLARITY) ?? init.asciiClarity, 18);
+    const asciiBoost = parseFiniteInt(localStorage.getItem(STORAGE_ASCII_BOOST) ?? init.asciiBoost, 125);
     const asciiColor = localStorage.getItem(STORAGE_ASCII_COLOR) || init.asciiColor || 'true';
     const sceneId = localStorage.getItem(STORAGE_SCENE_ID) || init.sceneId || 'none';
     const scenePaused = localStorage.getItem(STORAGE_SCENE_PAUSED) === 'true';
@@ -1124,7 +1146,7 @@
       userAvatar, agentAvatar, glassBlur, sideDim, centerDim, centerBlur, avatarSize, avatarRadius,
       wpPosX, wpPosY, wpZoom, wpBlur, customPrimary, customSecondary, customTint,
       slideshowOn, slideshowSec, slideshowIdx, slideshowShuffle, slideshowFolder, slideshowFx,
-      asciiMode, asciiDensity, asciiColor, sceneId, scenePaused,
+      asciiMode, asciiDensity, asciiDetail, asciiClarity, asciiBoost, asciiColor, sceneId, scenePaused,
       compBg, compBorder, compRadius, compOpacity, compGlow,
       userBubBg, userBubText, userBubOpacity, userBorderless, aiBubBg, aiBubOpacity, aiBorderless
     };
@@ -1386,6 +1408,9 @@
       if (overrides.slideshowFx !== undefined) localStorage.setItem(STORAGE_SLIDESHOW_FX, String(overrides.slideshowFx));
       if (overrides.asciiMode !== undefined) localStorage.setItem(STORAGE_ASCII_MODE, overrides.asciiMode);
       if (overrides.asciiDensity !== undefined) localStorage.setItem(STORAGE_ASCII_DENSITY, overrides.asciiDensity);
+      if (overrides.asciiDetail !== undefined) localStorage.setItem(STORAGE_ASCII_DETAIL, String(overrides.asciiDetail));
+      if (overrides.asciiClarity !== undefined) localStorage.setItem(STORAGE_ASCII_CLARITY, String(overrides.asciiClarity));
+      if (overrides.asciiBoost !== undefined) localStorage.setItem(STORAGE_ASCII_BOOST, String(overrides.asciiBoost));
       if (overrides.asciiColor !== undefined) localStorage.setItem(STORAGE_ASCII_COLOR, overrides.asciiColor);
       if (overrides.sceneId !== undefined) localStorage.setItem(STORAGE_SCENE_ID, overrides.sceneId);
       if (overrides.scenePaused !== undefined) localStorage.setItem(STORAGE_SCENE_PAUSED, String(overrides.scenePaused));
@@ -1505,7 +1530,7 @@
     const rawWpUrl = window.__AGY_RUNTIME_WP__ || st.customWp || mainTheme.wallpaper || '';
     const isSceneActive = Boolean(st.wpEnabled && st.sceneId && st.sceneId !== 'none');
     const asciiWpUrl = (!isSceneActive && st.asciiMode && st.asciiMode !== 'off')
-      ? getPrebakedAsciiWallpaper(rawWpUrl, st.asciiMode, st.asciiDensity, st.asciiColor, mainTheme.primary, mainTheme.secondary || mainTheme.primary, () => applyTheme())
+      ? getPrebakedAsciiWallpaper(rawWpUrl, st.asciiMode, st.asciiDetail, st.asciiClarity, st.asciiBoost, st.asciiColor, mainTheme.primary, mainTheme.secondary || mainTheme.primary, () => applyTheme())
       : rawWpUrl;
     const wpUrl = isSceneActive
       ? ''
@@ -2822,39 +2847,48 @@
         </div>
 
         <div id="agy-tab-scenes" style="display: ${activeTab === 'scenes' ? 'block' : 'none'};">
-          <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mCardBg}; border-radius: 12px; padding: 14px 18px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-            <div>
-              <div style="font-size: 14px; font-weight: 600; color: ${mText}; margin-bottom: 2px;">Wallpaper -> Character Art Filter</div>
-              <div style="font-size: 12px; color: ${mMuted};">Convert your active photo / slideshow into crisp Katakana, ASCII, Braille, or Blocks (0% idle GPU).</div>
-            </div>
-            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel};">
-                Glyphs
-                <select id="agy-ascii-mode" style="padding: 4px 8px; border-radius: 7px; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; font-size: 12px; cursor: pointer;">
-                  <option value="off" ${st.asciiMode === 'off' ? 'selected' : ''}>Off (Photo)</option>
+          <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mCardBg}; border-radius: 12px; padding: 14px 18px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+              <div>
+                <div style="font-size: 14px; font-weight: 600; color: ${mText}; margin-bottom: 2px;">Wallpaper -> Katakana / ASCII Art Studio</div>
+                <div style="font-size: 12px; color: ${mMuted};">Turn any photo or slideshow into crisp Katakana / ASCII / Braille / Blocks art. Slide Detail to 100% for maximum 4px HD clarity.</div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <label style="padding: 5px 10px; border-radius: 7px; background: ${mainTheme.primary}; color: ${primaryBtnText}; font-weight: 600; font-size: 12px; border: 1px solid ${mBorder}; cursor: pointer; white-space: nowrap;">
+                  + Pick Photo
+                  <input id="agy-ascii-photo-upload" type="file" accept="image/*" style="display: none;" />
+                </label>
+                <select id="agy-ascii-mode" style="padding: 5px 8px; border-radius: 7px; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; font-size: 12px; cursor: pointer;">
+                  <option value="off" ${st.asciiMode === 'off' ? 'selected' : ''}>Off (Normal Photo)</option>
                   <option value="katakana" ${st.asciiMode === 'katakana' ? 'selected' : ''}>Katakana</option>
                   <option value="ascii" ${st.asciiMode === 'ascii' ? 'selected' : ''}>ASCII</option>
                   <option value="braille" ${st.asciiMode === 'braille' ? 'selected' : ''}>Braille</option>
                   <option value="blocks" ${st.asciiMode === 'blocks' ? 'selected' : ''}>Blocks</option>
                 </select>
-              </label>
-              <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel};">
-                Detail
-                <select id="agy-ascii-density" style="padding: 4px 8px; border-radius: 7px; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; font-size: 12px; cursor: pointer;">
-                  <option value="ultra" ${st.asciiDensity === 'ultra' ? 'selected' : ''}>Ultra Fine (6px)</option>
-                  <option value="fine" ${st.asciiDensity === 'fine' ? 'selected' : ''}>Fine (8px)</option>
-                  <option value="normal" ${st.asciiDensity === 'normal' ? 'selected' : ''}>Normal (11px)</option>
-                  <option value="chunky" ${st.asciiDensity === 'chunky' ? 'selected' : ''}>Chunky (16px)</option>
-                </select>
-              </label>
-              <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel};">
-                Color
-                <select id="agy-ascii-color" style="padding: 4px 8px; border-radius: 7px; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; font-size: 12px; cursor: pointer;">
+                <select id="agy-ascii-color" style="padding: 5px 8px; border-radius: 7px; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; font-size: 12px; cursor: pointer;">
                   <option value="true" ${st.asciiColor === 'true' ? 'selected' : ''}>Photo Colors</option>
                   <option value="tint" ${st.asciiColor === 'tint' ? 'selected' : ''}>Theme Tint</option>
                 </select>
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding-top: 8px; border-top: 1px solid ${mDivider};">
+              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${mLabel}; flex: 1; min-width: 190px;" title="Slide right for maximum HD micro-glyph detail (100% = 4px Ultra HD)">
+                Detail
+                <input id="agy-ascii-detail" type="range" min="0" max="100" value="${st.asciiDetail}" style="flex: 1; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
+                <span id="agy-ascii-detail-val" style="min-width: 68px; text-align: right; color: ${mMuted};">${st.asciiDetail}% (${asciiDetailToCellPx(st.asciiDetail)}px)</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${mLabel};" title="How much original photo detail blends behind the glyphs">
+                Clarity
+                <input id="agy-ascii-clarity" type="range" min="0" max="45" value="${st.asciiClarity}" style="width: 82px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
+                <span id="agy-ascii-clarity-val" style="min-width: 32px; text-align: right; color: ${mMuted};">${st.asciiClarity}%</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${mLabel};" title="Boost glyph brightness for dark wallpapers">
+                Bright
+                <input id="agy-ascii-boost" type="range" min="80" max="180" value="${st.asciiBoost}" style="width: 82px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
+                <span id="agy-ascii-boost-val" style="min-width: 38px; text-align: right; color: ${mMuted};">${st.asciiBoost}%</span>
               </label>
             </div>
+            <canvas id="agy-ascii-preview-canvas" width="640" height="190" style="width: 100%; height: 185px; border-radius: 10px; border: 1px solid ${mBorder}; background: #050508; display: block;"></canvas>
           </div>
 
           <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;">
@@ -3039,11 +3073,83 @@
       });
     }
     const asciiModeEl = container.querySelector('#agy-ascii-mode');
-    if (asciiModeEl) asciiModeEl.addEventListener('change', (e) => applyTheme({ asciiMode: e.target.value }));
-    const asciiDensEl = container.querySelector('#agy-ascii-density');
-    if (asciiDensEl) asciiDensEl.addEventListener('change', (e) => applyTheme({ asciiDensity: e.target.value }));
     const asciiColEl = container.querySelector('#agy-ascii-color');
-    if (asciiColEl) asciiColEl.addEventListener('change', (e) => applyTheme({ asciiColor: e.target.value }));
+    const asciiDetailEl = container.querySelector('#agy-ascii-detail');
+    const asciiDetailVal = container.querySelector('#agy-ascii-detail-val');
+    const asciiClarityEl = container.querySelector('#agy-ascii-clarity');
+    const asciiClarityVal = container.querySelector('#agy-ascii-clarity-val');
+    const asciiBoostEl = container.querySelector('#agy-ascii-boost');
+    const asciiBoostVal = container.querySelector('#agy-ascii-boost-val');
+    const asciiPhotoUp = container.querySelector('#agy-ascii-photo-upload');
+    const asciiPrevCanvas = container.querySelector('#agy-ascii-preview-canvas');
+
+    let asciiPreviewTimer = 0;
+    const drawAsciiLivePreview = (overrideSt = {}) => {
+      if (!asciiPrevCanvas || activeTab !== 'scenes') return;
+      const cur = { ...getState(), ...overrideSt };
+      const th = THEMES[cur.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
+      const srcWp = window.__AGY_RUNTIME_WP__ || cur.customWp || th.wallpaper || '';
+      if (!srcWp) return;
+      const im = new Image();
+      im.crossOrigin = 'anonymous';
+      im.onload = () => {
+        if (!document.body.contains(asciiPrevCanvas)) return;
+        const cellPx = Math.max(4, Math.round(asciiDetailToCellPx(cur.asciiDetail) * 0.85));
+        renderAsciiToCanvas(im, asciiPrevCanvas, {
+          mode: cur.asciiMode,
+          cellPx,
+          clarityPct: cur.asciiClarity,
+          boostPct: cur.asciiBoost,
+          colorMode: cur.asciiColor,
+          primaryHex: cur.customPrimary || th.primary,
+          secondaryHex: cur.customSecondary || th.secondary || th.primary
+        });
+      };
+      im.src = srcWp;
+    };
+    const commitAsciiDebounced = (patch) => {
+      drawAsciiLivePreview(patch);
+      clearTimeout(asciiPreviewTimer);
+      asciiPreviewTimer = setTimeout(() => applyTheme({ ...patch, sceneId: 'none', wpEnabled: true }), 140);
+    };
+
+    if (activeTab === 'scenes') drawAsciiLivePreview();
+    if (asciiPhotoUp) {
+      asciiPhotoUp.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        compressWallpaperFile(file, (dataUrl) => {
+          window.__AGY_RUNTIME_WP__ = '';
+          const cur = getState();
+          const nextMode = cur.asciiMode === 'off' ? 'katakana' : cur.asciiMode;
+          applyTheme({ customWp: dataUrl, asciiMode: nextMode, sceneId: 'none', wpEnabled: true });
+          renderThemePanels(container);
+        });
+      });
+    }
+    if (asciiModeEl) asciiModeEl.addEventListener('change', (e) => commitAsciiDebounced({ asciiMode: e.target.value }));
+    if (asciiColEl) asciiColEl.addEventListener('change', (e) => commitAsciiDebounced({ asciiColor: e.target.value }));
+    if (asciiDetailEl) {
+      asciiDetailEl.addEventListener('input', (e) => {
+        const v = parseInt(e.target.value, 10);
+        if (asciiDetailVal) asciiDetailVal.textContent = `${v}% (${asciiDetailToCellPx(v)}px)`;
+        commitAsciiDebounced({ asciiDetail: v });
+      });
+    }
+    if (asciiClarityEl) {
+      asciiClarityEl.addEventListener('input', (e) => {
+        const v = parseInt(e.target.value, 10);
+        if (asciiClarityVal) asciiClarityVal.textContent = `${v}%`;
+        commitAsciiDebounced({ asciiClarity: v });
+      });
+    }
+    if (asciiBoostEl) {
+      asciiBoostEl.addEventListener('input', (e) => {
+        const v = parseInt(e.target.value, 10);
+        if (asciiBoostVal) asciiBoostVal.textContent = `${v}%`;
+        commitAsciiDebounced({ asciiBoost: v });
+      });
+    }
 
     // Render live static visual thumbnails on Dark Scenes tab (0% idle CPU)
     if (activeTab === 'scenes') {
