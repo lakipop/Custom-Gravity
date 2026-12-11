@@ -36,7 +36,7 @@
   const STORAGE_ASCII_COLOR = 'agy_ascii_color_v3';
   const STORAGE_SCENE_ID = 'agy_scene_id_v3';
   const STORAGE_SCENE_PAUSED = 'agy_scene_paused_v3';
-  const STORAGE_CUSTOM_SCENES = 'agy_custom_scenes_v3';
+  const STORAGE_SAVED_PROFILES = 'agy_saved_profiles_v3';
   const STORAGE_COMP_BG = 'agy_comp_bg_v3';
 
   // Promise bridge to local theme_daemon.js for zero-copy local folder reading
@@ -231,18 +231,18 @@
     img.src = wpUrl;
   }
 
-  function getCustomScenes() {
+  function getSavedProfiles() {
     try {
-      const raw = localStorage.getItem(STORAGE_CUSTOM_SCENES);
+      const raw = localStorage.getItem(STORAGE_SAVED_PROFILES);
       const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed.filter(s => s && s.id && s.name && s.pattern) : [];
+      return Array.isArray(parsed) ? parsed.filter(p => p && p.id && p.name && p.state) : [];
     } catch (e) { return []; }
   }
-  function saveCustomScenes(list) {
-    try { localStorage.setItem(STORAGE_CUSTOM_SCENES, JSON.stringify(list || [])); } catch (e) {}
+  function saveProfilesList(list) {
+    try { localStorage.setItem(STORAGE_SAVED_PROFILES, JSON.stringify(list || [])); } catch (e) {}
   }
   function getAllScenes() {
-    return [...DARK_SCENES, ...getCustomScenes().map(c => ({ ...c, isCustom: true }))];
+    return DARK_SCENES;
   }
 
   function renderProceduralSceneFrame(ctx, cw, ch, opts, t) {
@@ -2534,21 +2534,34 @@
       modalCloseEl.style.color = mLabel;
     }
 
-    const activeTab = window.__AGY_MODAL_TAB__ || 'wallpaper';
+    const activeTab = (window.__AGY_MODAL_TAB__ === 'scenes') ? 'scenes' : 'wallpaper';
     const allScenes = getAllScenes();
+    const savedProfiles = getSavedProfiles();
     const activeWpThumb = window.__AGY_RUNTIME_WP__ || st.customWp || mainTheme.wallpaper || '';
-    if (window.__AGY_BUILDER_RAF__) {
-      cancelAnimationFrame(window.__AGY_BUILDER_RAF__);
-      window.__AGY_BUILDER_RAF__ = 0;
-    }
 
     container.innerHTML = `
       <div id="agy-theme-scroll-container" style="padding: 18px 32px 48px 32px; max-width: 880px; margin: 0 auto; overflow-y: auto; height: 100%; color: ${mText};">
-        <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid ${mDivider};">
-          <button type="button" class="agy-modal-tab-btn" data-tab="wallpaper" style="padding: 7px 14px; border-radius: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer; background: ${activeTab === 'wallpaper' ? mainTheme.primary : mBtnBg}; color: ${activeTab === 'wallpaper' ? primaryBtnText : mText}; border: 1px solid ${activeTab === 'wallpaper' ? mainTheme.primary : mBorder};">Wallpaper & Colors</button>
-          <button type="button" class="agy-modal-tab-btn" data-tab="scenes" style="padding: 7px 14px; border-radius: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer; background: ${activeTab === 'scenes' ? mainTheme.primary : mBtnBg}; color: ${activeTab === 'scenes' ? primaryBtnText : mText}; border: 1px solid ${activeTab === 'scenes' ? mainTheme.primary : mBorder};">Dark Scenes & ASCII (${allScenes.length - 1})</button>
-          <button type="button" class="agy-modal-tab-btn" data-tab="builder" style="padding: 7px 14px; border-radius: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer; background: ${activeTab === 'builder' ? mainTheme.primary : mBtnBg}; color: ${activeTab === 'builder' ? primaryBtnText : mText}; border: 1px solid ${activeTab === 'builder' ? mainTheme.primary : mBorder};">+ Scene Builder</button>
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid ${mDivider};">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <button type="button" class="agy-modal-tab-btn" data-tab="wallpaper" style="padding: 7px 14px; border-radius: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer; background: ${activeTab === 'wallpaper' ? mainTheme.primary : mBtnBg}; color: ${activeTab === 'wallpaper' ? primaryBtnText : mText}; border: 1px solid ${activeTab === 'wallpaper' ? mainTheme.primary : mBorder};">Wallpaper & Colors</button>
+            <button type="button" class="agy-modal-tab-btn" data-tab="scenes" style="padding: 7px 14px; border-radius: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer; background: ${activeTab === 'scenes' ? mainTheme.primary : mBtnBg}; color: ${activeTab === 'scenes' ? primaryBtnText : mText}; border: 1px solid ${activeTab === 'scenes' ? mainTheme.primary : mBorder};">Dark Scenes & ASCII (${allScenes.length - 1})</button>
+          </div>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <input id="agy-profile-name-input" type="text" placeholder="Profile name (e.g. Editorial)" style="width: 175px; padding: 5px 9px; border-radius: 7px; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; font-size: 12px;" />
+            <button id="agy-profile-save-btn" type="button" title="Save complete current theme, colors, slideshow, blur & ASCII settings as a 1-click profile" style="padding: 6px 11px; border-radius: 7px; background: ${mainTheme.primary}; color: ${primaryBtnText}; font-weight: 600; font-size: 12px; border: 1px solid ${mBorder}; cursor: pointer; white-space: nowrap;">+ Save Profile</button>
+          </div>
         </div>
+        ${savedProfiles.length > 0 ? `
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 14px;">
+          <span style="font-size: 11.5px; color: ${mMuted}; margin-right: 4px;">Saved Profiles:</span>
+          ${savedProfiles.map(p => `
+            <span style="display: inline-flex; align-items: center; border-radius: 8px; background: ${mCardBg}; border: 1px solid ${mBorder}; overflow: hidden;">
+              <button type="button" class="agy-profile-load-btn" data-profile-id="${escapeHtml(p.id)}" title="Load full saved profile: ${escapeHtml(p.name)}" style="padding: 4px 10px; background: transparent; border: none; color: ${mText}; font-size: 12px; font-weight: 500; cursor: pointer;">${escapeHtml(p.name)}</button>
+              <button type="button" class="agy-profile-del-btn" data-del-profile="${escapeHtml(p.id)}" title="Delete profile" style="padding: 4px 7px; background: transparent; border: none; border-left: 1px solid ${mDivider}; color: ${mMuted}; font-size: 11.5px; cursor: pointer;">×</button>
+            </span>
+          `).join('')}
+        </div>
+        ` : ''}
 
         <div id="agy-tab-wallpaper" style="display: ${activeTab === 'wallpaper' ? 'block' : 'none'};">
         <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mCardBg}; border-radius: 12px; padding: 16px 20px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 12px;">
@@ -2858,73 +2871,12 @@
                       <div style="font-size: 11px; color: ${mMuted};">${escapeHtml(sc.tag || (sc.isCustom ? 'Custom' : 'Dark'))}</div>
                     </div>
                     <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
-                      ${sc.isCustom ? `<button type="button" class="agy-scene-del" data-del-scene="${escapeHtml(sc.id)}" title="Delete Custom Scene" style="padding: 2px 6px; border-radius: 5px; background: rgba(239,68,68,0.18); border: 1px solid rgba(239,68,68,0.4); color: #fca5a5; font-size: 11px; cursor: pointer;">×</button>` : ''}
                       ${isSelected ? CHECK_SVG : ''}
                     </div>
                   </div>
                 </div>
               `;
             }).join('')}
-          </div>
-        </div>
-
-        <div id="agy-tab-builder" style="display: ${activeTab === 'builder' ? 'block' : 'none'};">
-          <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mCardBg}; border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px;">
-            <div>
-              <div style="font-size: 14.5px; font-weight: 600; color: ${mText}; margin-bottom: 2px;">Custom Dark Scene Builder</div>
-              <div style="font-size: 12px; color: ${mMuted};">Design your own live procedural ASCII/Katakana theme with real-time preview and save it to your Dark Scenes gallery.</div>
-            </div>
-            <canvas id="agy-builder-preview" width="520" height="190" style="width: 100%; height: 190px; border-radius: 10px; border: 1px solid ${mBorder}; background: #06080c; display: block;"></canvas>
-            <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
-              <label style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: ${mLabel};">
-                Scene Name
-                <input id="agy-bld-name" type="text" value="Crimson Matrix" placeholder="e.g. Colombo Cyber Rain" style="padding: 6px 10px; border-radius: 7px; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; font-size: 12.5px;" />
-              </label>
-              <label style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: ${mLabel};">
-                Base Motion Pattern
-                <select id="agy-bld-pattern" style="padding: 6px 10px; border-radius: 7px; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; font-size: 12.5px; cursor: pointer;">
-                  <option value="digital_rain">Katakana Digital Rain</option>
-                  <option value="tokyo_rain">Tokyo Night Rain</option>
-                  <option value="aurora">Aurora Borealis</option>
-                  <option value="black_hole">Black Hole</option>
-                  <option value="sakura_night">Sakura Midnight</option>
-                  <option value="koi_pond">Koi Pond</option>
-                  <option value="cyber_synthwave">Cyber Synthwave</option>
-                  <option value="jellyfish">Abyssal Jellyfish</option>
-                </select>
-              </label>
-            </div>
-            <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
-              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${mLabel};">
-                Glyphs
-                <select id="agy-bld-glyphs" style="padding: 4px 8px; border-radius: 7px; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; font-size: 12px; cursor: pointer;">
-                  <option value="katakana">Katakana</option>
-                  <option value="ascii">ASCII</option>
-                  <option value="braille">Braille</option>
-                  <option value="blocks">Blocks</option>
-                </select>
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${mLabel}; cursor: pointer;">
-                Primary
-                <input id="agy-bld-primary" type="color" value="#f43f5e" style="width: 28px; height: 24px; border: 1px solid ${mBorder}; border-radius: 6px; background: transparent; cursor: pointer; padding: 0;" />
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${mLabel}; cursor: pointer;">
-                Secondary
-                <input id="agy-bld-secondary" type="color" value="#38bdf8" style="width: 28px; height: 24px; border: 1px solid ${mBorder}; border-radius: 6px; background: transparent; cursor: pointer; padding: 0;" />
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${mLabel}; cursor: pointer;">
-                Backdrop
-                <input id="agy-bld-bg" type="color" value="#07080f" style="width: 28px; height: 24px; border: 1px solid ${mBorder}; border-radius: 6px; background: transparent; cursor: pointer; padding: 0;" />
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${mMuted};">
-                Speed
-                <input id="agy-bld-speed" type="range" min="4" max="25" value="10" style="width: 80px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
-                <span id="agy-bld-speed-val" style="min-width: 30px;">1.0x</span>
-              </label>
-            </div>
-            <div style="display: flex; justify-content: flex-end; gap: 10px;">
-              <button id="agy-bld-save" type="button" style="padding: 7px 16px; border-radius: 8px; background: ${mainTheme.primary}; color: ${primaryBtnText}; font-weight: 600; font-size: 12.5px; border: 1px solid ${mBorder}; cursor: pointer;">Save & Apply Scene</button>
-            </div>
           </div>
         </div>
       </div>
@@ -3032,6 +2984,47 @@
       });
     });
 
+    // Full-System Saved Profiles (1-click save, switch & delete)
+    const profInput = container.querySelector('#agy-profile-name-input');
+    const profSaveBtn = container.querySelector('#agy-profile-save-btn');
+    if (profSaveBtn) {
+      const doSaveProfile = () => {
+        const name = (profInput?.value || '').trim() || `Profile ${getSavedProfiles().length + 1}`;
+        const list = getSavedProfiles().filter(p => p.name.toLowerCase() !== name.toLowerCase());
+        list.unshift({ id: 'prof_' + Date.now(), name, state: getState() });
+        saveProfilesList(list.slice(0, 12));
+        renderThemePanels(container);
+      };
+      profSaveBtn.addEventListener('click', doSaveProfile);
+      if (profInput) {
+        profInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doSaveProfile(); } });
+      }
+    }
+    container.querySelectorAll('.agy-profile-load-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const pid = btn.dataset.profileId;
+        const found = getSavedProfiles().find(p => p.id === pid);
+        if (!found || !found.state) return;
+        applyTheme(found.state);
+        if (found.state.slideshowFolder) {
+          const res = await callDaemonAction('listFolder', { folder: found.state.slideshowFolder });
+          if (res && Array.isArray(res.files) && res.files.length > 0) {
+            window.__AGY_FOLDER_FILES__ = res.files;
+            await showFolderSlideAt(found.state.slideshowIdx || 0);
+          }
+        }
+        renderThemePanels(container);
+      });
+    });
+    container.querySelectorAll('.agy-profile-del-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const delId = btn.dataset.delProfile;
+        saveProfilesList(getSavedProfiles().filter(p => p.id !== delId));
+        renderThemePanels(container);
+      });
+    });
+
     const autoPaletteBtn = container.querySelector('#agy-auto-palette-btn');
     if (autoPaletteBtn) {
       autoPaletteBtn.addEventListener('click', () => {
@@ -3065,88 +3058,11 @@
       });
     }
     container.querySelectorAll('.agy-scene-card').forEach(card => {
-      card.addEventListener('click', (e) => {
-        if (e.target && e.target.closest && e.target.closest('.agy-scene-del')) return;
+      card.addEventListener('click', () => {
         applyTheme({ sceneId: card.dataset.scene, scenePaused: false, wpEnabled: true });
         renderThemePanels(container);
       });
     });
-    container.querySelectorAll('.agy-scene-del').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const delId = btn.dataset.delScene;
-        const nextList = getCustomScenes().filter(c => c.id !== delId);
-        saveCustomScenes(nextList);
-        if (getState().sceneId === delId) applyTheme({ sceneId: 'none' });
-        renderThemePanels(container);
-      });
-    });
-
-    // Live interactive Scene Builder preview & save
-    if (activeTab === 'builder') {
-      const bCanvas = container.querySelector('#agy-builder-preview');
-      const bName = container.querySelector('#agy-bld-name');
-      const bPattern = container.querySelector('#agy-bld-pattern');
-      const bGlyphs = container.querySelector('#agy-bld-glyphs');
-      const bPrim = container.querySelector('#agy-bld-primary');
-      const bSec = container.querySelector('#agy-bld-secondary');
-      const bBg = container.querySelector('#agy-bld-bg');
-      const bSpeed = container.querySelector('#agy-bld-speed');
-      const bSpeedVal = container.querySelector('#agy-bld-speed-val');
-      const bSave = container.querySelector('#agy-bld-save');
-      if (bSpeed && bSpeedVal) {
-        bSpeed.addEventListener('input', () => { bSpeedVal.textContent = (parseInt(bSpeed.value, 10) / 10).toFixed(1) + 'x'; });
-      }
-      if (bCanvas) {
-        const bctx = bCanvas.getContext('2d', { alpha: false });
-        let bLast = 0;
-        const bStart = performance.now();
-        const tickBuilder = (now) => {
-          if (!document.body.contains(bCanvas) || window.__AGY_MODAL_TAB__ !== 'builder') {
-            window.__AGY_BUILDER_RAF__ = 0;
-            return;
-          }
-          if (now - bLast >= 50 && bctx) {
-            bLast = now;
-            const bgRgb = hexToRgb(bBg?.value) || [7, 8, 15];
-            const spd = (parseInt(bSpeed?.value || '10', 10) / 10);
-            renderProceduralSceneFrame(bctx, bCanvas.width, bCanvas.height, {
-              pattern: bPattern?.value || 'digital_rain',
-              glyphKey: bGlyphs?.value || 'katakana',
-              pRgb: hexToRgb(bPrim?.value) || [244, 63, 94],
-              sRgb: hexToRgb(bSec?.value) || [56, 189, 248],
-              bgStr: `${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]}`,
-              cellPx: 9,
-              dimAlpha: 0
-            }, ((now - bStart) / 1000) * spd);
-          }
-          window.__AGY_BUILDER_RAF__ = requestAnimationFrame(tickBuilder);
-        };
-        window.__AGY_BUILDER_RAF__ = requestAnimationFrame(tickBuilder);
-      }
-      if (bSave) {
-        bSave.addEventListener('click', () => {
-          const name = (bName?.value || '').trim() || 'Custom Scene';
-          const newScene = {
-            id: 'custom_' + Date.now(),
-            name,
-            tag: 'Custom',
-            pattern: bPattern?.value || 'digital_rain',
-            glyphs: bGlyphs?.value || 'katakana',
-            primary: bPrim?.value || '#f43f5e',
-            secondary: bSec?.value || '#38bdf8',
-            bg: bBg?.value || '#07080f',
-            speed: parseInt(bSpeed?.value || '10', 10) / 10
-          };
-          const list = getCustomScenes();
-          list.push(newScene);
-          saveCustomScenes(list);
-          window.__AGY_MODAL_TAB__ = 'scenes';
-          applyTheme({ sceneId: newScene.id, scenePaused: false, wpEnabled: true });
-          renderThemePanels(container);
-        });
-      }
-    }
 
     const userAvUpload = container.querySelector('#agy-user-av-upload');
     const userAvPreview = container.querySelector('#agy-user-av-preview');
