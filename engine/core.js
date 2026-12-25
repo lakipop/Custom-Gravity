@@ -30,6 +30,8 @@
   const STORAGE_SLIDESHOW_IDX = 'agy_slideshow_idx_v3';
   const STORAGE_SLIDESHOW_SHUFFLE = 'agy_slideshow_shuffle_v3';
   const STORAGE_SLIDESHOW_FOLDER = 'agy_slideshow_folder_v3';
+  const STORAGE_SLIDESHOW_FOLDERS = 'agy_slideshow_folders_v3';
+  const STORAGE_SLIDESHOW_RANDOM_START = 'agy_slideshow_random_start_v3';
   const STORAGE_SLIDESHOW_FX = 'agy_slideshow_fx_v3';
   const STORAGE_ASCII_MODE = 'agy_ascii_mode_v3';
   const STORAGE_ASCII_DENSITY = 'agy_ascii_density_v3';
@@ -219,6 +221,88 @@
     img.onerror = () => window.__AGY_ASCII_PENDING__.delete(key);
     img.src = wpUrl;
     return wpUrl;
+  }
+
+  // Async ASCII pre-baker used BEFORE wallpaper transitions so ASCII dissolves directly into ASCII (zero raw photo flash)
+  function prebakeAsciiAsync(wpUrl, st, mainTheme) {
+    return new Promise((resolve) => {
+      if (!wpUrl || !st || !st.asciiMode || st.asciiMode === 'off' || !ASCII_GLYPHS[st.asciiMode]) {
+        return resolve(wpUrl);
+      }
+      const primaryHex = mainTheme.primary || '#501902';
+      const secondaryHex = mainTheme.secondary || primaryHex;
+      const cellPx = asciiDetailToCellPx(st.asciiDetail);
+      window.__AGY_ASCII_CACHE__ = window.__AGY_ASCII_CACHE__ || new Map();
+      const key = `${wpUrl.slice(0, 64)}|${wpUrl.length}|${st.asciiMode}|${cellPx}|${st.asciiClarity}|${st.asciiBoost}|${st.asciiColor}|${primaryHex}|${secondaryHex}`;
+      if (window.__AGY_ASCII_CACHE__.has(key)) {
+        return resolve(window.__AGY_ASCII_CACHE__.get(key));
+      }
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try {
+          const natW = img.naturalWidth || 1920;
+          const natH = img.naturalHeight || 1080;
+          const maxW = 1920;
+          const scale = natW > maxW ? maxW / natW : 1;
+          const outW = Math.max(320, Math.round(natW * scale));
+          const outH = Math.max(180, Math.round(natH * scale));
+          const outC = document.createElement('canvas');
+          outC.width = outW;
+          outC.height = outH;
+          renderAsciiToCanvas(img, outC, {
+            mode: st.asciiMode,
+            cellPx,
+            clarityPct: st.asciiClarity,
+            boostPct: st.asciiBoost,
+            colorMode: st.asciiColor,
+            primaryHex,
+            secondaryHex
+          });
+          const baked = outC.toDataURL('image/webp', 0.90);
+          if (window.__AGY_ASCII_CACHE__.size >= 4) {
+            const firstKey = window.__AGY_ASCII_CACHE__.keys().next().value;
+            window.__AGY_ASCII_CACHE__.delete(firstKey);
+          }
+          window.__AGY_ASCII_CACHE__.set(key, baked);
+          resolve(baked);
+        } catch (e) {
+          resolve(wpUrl);
+        }
+      };
+      img.onerror = () => resolve(wpUrl);
+      img.src = wpUrl;
+    });
+  }
+
+  function normalizeFoldersList(folders, legacyFolder) {
+    const out = [];
+    const seen = new Set();
+    const pushOne = (raw) => {
+      const clean = String(raw || '').trim().replace(/^"+|"+$/g, '');
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(clean);
+      }
+    };
+    if (Array.isArray(folders)) folders.forEach(pushOne);
+    if (legacyFolder) pushOne(legacyFolder);
+    return out;
+  }
+
+  function pickInitialSlideIdx(total, st, fallbackIdx = 0) {
+    if (!total || total <= 1) return 0;
+    if (st && (st.slideshowRandomStart || st.slideshowShuffle)) {
+      let pick = Math.floor(Math.random() * total);
+      const last = window.__AGY_LAST_SHOWN_IDX__;
+      for (let t = 0; t < 5 && pick === last; t++) {
+        pick = Math.floor(Math.random() * total);
+      }
+      return pick;
+    }
+    return ((fallbackIdx % total) + total) % total;
   }
 
   // 1-Click Auto Palette Extractor from current wallpaper
@@ -853,20 +937,42 @@
       : '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
   }
 
-  async function showFolderSlideAt(idx) {
+  async function showFolderSlideAt(idx, skipTransition = false) {
     const files = window.__AGY_FOLDER_FILES__ || [];
     if (!files.length) return;
     const safeIdx = ((idx % files.length) + files.length) % files.length;
+    window.__AGY_LAST_SHOWN_IDX__ = safeIdx;
     const res = await callDaemonAction('readImage', { filePath: files[safeIdx] });
     if (res && res.dataUrl) {
       const st = getState();
-      const mainTheme = THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
-      const prevWp = window.__AGY_RUNTIME_WP__ || st.customWp || mainTheme.wallpaper || '';
+      const baseMain = THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
+      const mainTheme = {
+        ...baseMain,
+        primary: st.customPrimary || baseMain.primary,
+        secondary: st.customSecondary || baseMain.secondary || baseMain.primary
+      };
+      const prevRawWp = window.__AGY_RUNTIME_WP__ || st.customWp || mainTheme.wallpaper || '';
+      const isAsciiOn = Boolean(st.asciiMode && st.asciiMode !== 'off' && ASCII_GLYPHS[st.asciiMode]);
+
+      // Pre-bake next (and prev) wallpaper into ASCII before dissolving so there is zero 1-2s raw photo flash
+      let prevFxUrl = prevRawWp;
+      let nextFxUrl = res.dataUrl;
+      if (isAsciiOn) {
+        [prevFxUrl, nextFxUrl] = await Promise.all([
+          prevRawWp ? prebakeAsciiAsync(prevRawWp, st, mainTheme) : Promise.resolve(''),
+          prebakeAsciiAsync(res.dataUrl, st, mainTheme)
+        ]);
+      }
+
       const commit = () => {
         window.__AGY_RUNTIME_WP__ = res.dataUrl;
         applyTheme({ slideshowIdx: safeIdx, wpEnabled: true });
       };
-      runPixelDissolveTransition(prevWp, res.dataUrl, st, mainTheme, commit);
+      if (skipTransition || !prevFxUrl) {
+        commit();
+      } else {
+        runPixelDissolveTransition(prevFxUrl, nextFxUrl, st, mainTheme, commit);
+      }
     }
   }
   const STORAGE_COMP_BORDER = 'agy_comp_border_v3';
@@ -883,10 +989,10 @@
   const STORAGE_SAVED_DEFAULT = 'agy_saved_default_v3';
 
   const BUILTIN_USER_DEFAULT = {
-    themeName: 'Midnight Obsidian',
-    bubbleName: 'Midnight Obsidian',
-    inputStyle: 'minimal',
-    dimming: 65,
+    themeName: 'Crimson Spotlight',
+    bubbleName: 'Crimson Spotlight',
+    inputStyle: 'double_gold',
+    dimming: 69,
     wpEnabled: true,
     customWp: '',
     userAvatar: 'none',
@@ -894,17 +1000,19 @@
     glassBlur: 3,
     avatarSize: 32,
     avatarRadius: 50,
-    wpPosX: 50,
+    wpPosX: 33,
     wpPosY: 50,
     wpZoom: 100,
-    wpBlur: 0,
-    customPrimary: '',
-    customSecondary: '',
-    customTint: '',
+    wpBlur: 2,
+    customPrimary: '#501902',
+    customSecondary: '#f7cca1',
+    customTint: '#190a00',
     slideshowOn: false,
     slideshowSec: 30,
     slideshowIdx: 0,
     slideshowShuffle: false,
+    slideshowRandomStart: true,
+    slideshowFolders: [],
     compBg: '',
     compBorder: '',
     compRadius: 16,
@@ -1129,8 +1237,25 @@
     const slideshowOn = localStorage.getItem(STORAGE_SLIDESHOW_ON) === 'true';
     const slideshowSec = parseFiniteInt(localStorage.getItem(STORAGE_SLIDESHOW_SEC), 30);
     const slideshowIdx = parseFiniteInt(localStorage.getItem(STORAGE_SLIDESHOW_IDX), 0);
-    const slideshowShuffle = localStorage.getItem(STORAGE_SLIDESHOW_SHUFFLE) === 'true';
-    const slideshowFolder = localStorage.getItem(STORAGE_SLIDESHOW_FOLDER) || init.slideshowFolder || '';
+    const slideshowShuffle = localStorage.getItem(STORAGE_SLIDESHOW_SHUFFLE) !== null
+      ? localStorage.getItem(STORAGE_SLIDESHOW_SHUFFLE) === 'true'
+      : Boolean(init.slideshowShuffle);
+    const slideshowRandomStart = localStorage.getItem(STORAGE_SLIDESHOW_RANDOM_START) !== null
+      ? localStorage.getItem(STORAGE_SLIDESHOW_RANDOM_START) !== 'false'
+      : (init.slideshowRandomStart !== undefined ? Boolean(init.slideshowRandomStart) : true);
+    const legacyFolder = localStorage.getItem(STORAGE_SLIDESHOW_FOLDER) || init.slideshowFolder || '';
+    let parsedFolders = null;
+    try {
+      const rawFolders = localStorage.getItem(STORAGE_SLIDESHOW_FOLDERS);
+      if (rawFolders !== null) {
+        const arr = JSON.parse(rawFolders);
+        if (Array.isArray(arr)) parsedFolders = arr;
+      }
+    } catch (e) {}
+    const slideshowFolders = parsedFolders !== null
+      ? normalizeFoldersList(parsedFolders, '')
+      : normalizeFoldersList(init.slideshowFolders, legacyFolder);
+    const slideshowFolder = slideshowFolders[0] || '';
     const slideshowFx = localStorage.getItem(STORAGE_SLIDESHOW_FX) !== null
       ? localStorage.getItem(STORAGE_SLIDESHOW_FX) !== 'false'
       : (init.slideshowFx !== undefined ? Boolean(init.slideshowFx) : true);
@@ -1160,7 +1285,7 @@
       themeName, bubbleName, inputStyle, dimming, wpEnabled, customWp,
       userAvatar, agentAvatar, glassBlur, sideDim, centerDim, centerBlur, avatarSize, avatarRadius,
       wpPosX, wpPosY, wpZoom, wpBlur, customPrimary, customSecondary, customTint,
-      slideshowOn, slideshowSec, slideshowIdx, slideshowShuffle, slideshowFolder, slideshowFx,
+      slideshowOn, slideshowSec, slideshowIdx, slideshowShuffle, slideshowRandomStart, slideshowFolder, slideshowFolders, slideshowFx,
       asciiMode, asciiDensity, asciiDetail, asciiClarity, asciiBoost, asciiColor, sceneId, scenePaused,
       compBg, compBorder, compRadius, compOpacity, compGlow,
       userBubBg, userBubText, userBubOpacity, userBorderless, aiBubBg, aiBubOpacity, aiBorderless
@@ -1419,7 +1544,16 @@
       if (overrides.slideshowSec !== undefined) localStorage.setItem(STORAGE_SLIDESHOW_SEC, String(overrides.slideshowSec));
       if (overrides.slideshowIdx !== undefined) localStorage.setItem(STORAGE_SLIDESHOW_IDX, String(overrides.slideshowIdx));
       if (overrides.slideshowShuffle !== undefined) localStorage.setItem(STORAGE_SLIDESHOW_SHUFFLE, String(overrides.slideshowShuffle));
-      if (overrides.slideshowFolder !== undefined) localStorage.setItem(STORAGE_SLIDESHOW_FOLDER, overrides.slideshowFolder);
+      if (overrides.slideshowRandomStart !== undefined) localStorage.setItem(STORAGE_SLIDESHOW_RANDOM_START, String(overrides.slideshowRandomStart));
+      if (overrides.slideshowFolders !== undefined) {
+        const normF = normalizeFoldersList(overrides.slideshowFolders, '');
+        localStorage.setItem(STORAGE_SLIDESHOW_FOLDERS, JSON.stringify(normF));
+        localStorage.setItem(STORAGE_SLIDESHOW_FOLDER, normF[0] || '');
+      } else if (overrides.slideshowFolder !== undefined) {
+        const normF = normalizeFoldersList([], overrides.slideshowFolder);
+        localStorage.setItem(STORAGE_SLIDESHOW_FOLDERS, JSON.stringify(normF));
+        localStorage.setItem(STORAGE_SLIDESHOW_FOLDER, normF[0] || '');
+      }
       if (overrides.slideshowFx !== undefined) localStorage.setItem(STORAGE_SLIDESHOW_FX, String(overrides.slideshowFx));
       if (overrides.asciiMode !== undefined) localStorage.setItem(STORAGE_ASCII_MODE, overrides.asciiMode);
       if (overrides.asciiDensity !== undefined) localStorage.setItem(STORAGE_ASCII_DENSITY, overrides.asciiDensity);
@@ -2785,20 +2919,24 @@
         <div style="border: 1px solid ${mBorder}; background: ${mCardBg}; border-radius: 12px; padding: 14px 20px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 10px;">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
             <div>
-              <div style="font-size: 14px; font-weight: 600; color: ${mText}; margin-bottom: 2px;">Wallpaper Slideshow (${(window.__AGY_FOLDER_FILES__ || []).length > 0 ? `${(window.__AGY_FOLDER_FILES__ || []).length} in folder` : `${slideList.length} loaded`})</div>
-              <div style="font-size: 12px; color: ${mMuted};">Reads directly from your local folder with ZERO file copying or uploading.</div>
+              <div style="font-size: 14px; font-weight: 600; color: ${mText}; margin-bottom: 2px;">Wallpaper Slideshow (${(window.__AGY_FOLDER_FILES__ || []).length > 0 ? `${(window.__AGY_FOLDER_FILES__ || []).length} images across ${st.slideshowFolders.length || 1} folder${(st.slideshowFolders.length || 1) > 1 ? 's' : ''}` : `${slideList.length} loaded`})</div>
+              <div style="font-size: 12px; color: ${mMuted};">Add one or multiple local folders with ZERO file copying. Single-image mode stays fixed; Folder mode supports Mix/Sequential + Random Start.</div>
             </div>
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
               <button id="agy-pick-folder-btn" type="button" style="padding: 6px 12px; border-radius: 8px; background: ${mainTheme.primary}; color: ${primaryBtnText}; font-weight: 600; font-size: 12px; border: 1px solid ${mBorder}; cursor: pointer; white-space: nowrap;">
-                Pick Folder (Zero-Copy)
+                + Add Folder (Zero-Copy)
               </button>
               <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel}; cursor: pointer;">
                 <input id="agy-slide-toggle" type="checkbox" ${st.slideshowOn ? 'checked' : ''} style="accent-color: #f4f4f5; cursor: pointer;" />
                 Auto
               </label>
-              <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel}; cursor: pointer;">
-                <input id="agy-slide-shuffle" type="checkbox" ${st.slideshowShuffle ? 'checked' : ''} style="accent-color: #f4f4f5; cursor: pointer;" />
-                Shuffle
+              <select id="agy-slide-order" title="Slideshow playback order" style="background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; border-radius: 7px; padding: 4px 8px; font-size: 12px; cursor: pointer;">
+                <option value="sequential" ${!st.slideshowShuffle ? 'selected' : ''}>Sequential</option>
+                <option value="shuffle" ${st.slideshowShuffle ? 'selected' : ''}>Mix / Shuffle</option>
+              </select>
+              <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel}; cursor: pointer;" title="In Folder Mode, pick a random starting image whenever opening Antigravity or loading a saved profile">
+                <input id="agy-slide-random-start" type="checkbox" ${st.slideshowRandomStart ? 'checked' : ''} style="accent-color: #f4f4f5; cursor: pointer;" />
+                Random Start
               </label>
               <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel}; cursor: pointer;" title="Smooth WebGL Pixel Dissolve (0% idle GPU)">
                 <input id="agy-slide-fx" type="checkbox" ${st.slideshowFx ? 'checked' : ''} style="accent-color: #f4f4f5; cursor: pointer;" />
@@ -2809,16 +2947,27 @@
                 <span>s</span>
               </label>
               <button id="agy-slide-next" type="button" style="padding: 5px 10px; border-radius: 7px; background: ${mBtnBg}; border: 1px solid ${mBorder}; color: ${mText}; font-size: 12px; cursor: pointer;">Next</button>
-              ${(st.slideshowFolder || slideList.length > 0) ? `<button id="agy-slide-clear" type="button" style="padding: 5px 9px; border-radius: 7px; background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; font-size: 11.5px; cursor: pointer;">Clear</button>` : ''}
+              ${(st.slideshowFolders.length > 0 || slideList.length > 0) ? `<button id="agy-slide-clear" type="button" style="padding: 5px 9px; border-radius: 7px; background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; font-size: 11.5px; cursor: pointer;">Clear All</button>` : ''}
             </div>
           </div>
           <div style="display: flex; gap: 8px; align-items: center; padding-top: 6px; border-top: 1px solid ${mDivider};">
-            <input id="agy-folder-path-input" type="text" value="${escapeHtml(st.slideshowFolder)}" placeholder="Paste local folder path (e.g. D:\\Gemini\\Editorial) and click Load Path" style="flex: 1; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; border-radius: 7px; padding: 6px 10px; font-size: 12px; font-family: monospace;" />
-            <button id="agy-folder-load-btn" type="button" style="padding: 6px 12px; border-radius: 7px; background: ${mBtnBg}; border: 1px solid ${mBorder}; color: ${mText}; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;">Load Path</button>
+            <input id="agy-folder-path-input" type="text" value="" placeholder="Paste a local folder path (e.g. D:\\Gemini\\Editorial) and click + Add Path" style="flex: 1; background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; border-radius: 7px; padding: 6px 10px; font-size: 12px; font-family: monospace;" />
+            <button id="agy-folder-load-btn" type="button" style="padding: 6px 12px; border-radius: 7px; background: ${mBtnBg}; border: 1px solid ${mBorder}; color: ${mText}; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;">+ Add Path</button>
           </div>
-          <div id="agy-folder-status" style="font-size: 11.5px; color: ${mMuted}; display: ${(window.__AGY_FOLDER_FILES__ || []).length > 0 ? 'block' : 'none'};">
-            ${(window.__AGY_FOLDER_FILES__ || []).length > 0 ? `Active folder: ${escapeHtml(st.slideshowFolder)} (${(window.__AGY_FOLDER_FILES__ || []).length} images, zero-copy)` : ''}
-          </div>
+          ${st.slideshowFolders.length > 0 ? `
+            <div style="display: flex; flex-direction: column; gap: 5px; padding-top: 2px;">
+              ${st.slideshowFolders.map((dir, i) => {
+                const cnt = (window.__AGY_FOLDER_COUNTS__ && window.__AGY_FOLDER_COUNTS__[dir] !== undefined) ? window.__AGY_FOLDER_COUNTS__[dir] : null;
+                return `
+                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px; border-radius: 7px; background: ${mInputBg}; border: 1px solid ${mBorder}; font-size: 11.5px;">
+                    <span style="color: ${mText}; font-family: monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(dir)}">${escapeHtml(dir)}${cnt !== null ? ` <span style="color: ${mMuted}; font-family: inherit;">(${cnt} images)</span>` : ''}</span>
+                    <button class="agy-folder-remove-btn" data-folder-idx="${i}" type="button" title="Remove this folder" style="padding: 2px 7px; border-radius: 5px; background: transparent; border: 1px solid ${mBorder}; color: ${mMuted}; font-size: 12px; cursor: pointer; line-height: 1.2;">&times;</button>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          ` : ''}
+          <div id="agy-folder-status" style="font-size: 11.5px; color: ${mMuted}; display: none;"></div>
         </div>
 
         <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mCardBg}; border-radius: 12px; padding: 14px 20px; margin-bottom: 6px; display: flex; flex-direction: column; gap: 10px;">
@@ -3040,7 +3189,12 @@
       const doSaveProfile = () => {
         const name = (profInput?.value || '').trim() || `Profile ${getSavedProfiles().length + 1}`;
         const list = getSavedProfiles().filter(p => p.name.toLowerCase() !== name.toLowerCase());
-        list.unshift({ id: 'prof_' + Date.now(), name, state: getState() });
+        const snap = getState();
+        // In Folder Mode, keep profile lightweight and never pin a stale single image
+        if (snap.slideshowFolders && snap.slideshowFolders.length > 0) {
+          snap.customWp = '';
+        }
+        list.unshift({ id: 'prof_' + Date.now(), name, state: snap });
         saveProfilesList(list.slice(0, 12));
         renderThemePanels(container);
       };
@@ -3054,13 +3208,30 @@
         const pid = btn.dataset.profileId;
         const found = getSavedProfiles().find(p => p.id === pid);
         if (!found || !found.state) return;
-        applyTheme(found.state);
-        if (found.state.slideshowFolder) {
-          const res = await callDaemonAction('listFolder', { folder: found.state.slideshowFolder });
+        const profFolders = normalizeFoldersList(found.state.slideshowFolders, found.state.slideshowFolder);
+        if (profFolders.length > 0) {
+          const nextState = {
+            ...found.state,
+            slideshowFolders: profFolders,
+            slideshowFolder: profFolders[0] || '',
+            slideshowRandomStart: found.state.slideshowRandomStart !== undefined ? Boolean(found.state.slideshowRandomStart) : true,
+            customWp: ''
+          };
+          applyTheme(nextState);
+          const res = await callDaemonAction('listFolders', { folders: profFolders });
           if (res && Array.isArray(res.files) && res.files.length > 0) {
             window.__AGY_FOLDER_FILES__ = res.files;
-            await showFolderSlideAt(found.state.slideshowIdx || 0);
+            window.__AGY_FOLDER_COUNTS__ = res.counts || {};
+            const startIdx = pickInitialSlideIdx(res.files.length, nextState, nextState.slideshowIdx || 0);
+            await showFolderSlideAt(startIdx);
+            syncSlideshowTimer(getState());
           }
+        } else {
+          // Single-image or procedural scene profile: clear folder pool and apply exact saved wallpaper
+          window.__AGY_FOLDER_FILES__ = [];
+          window.__AGY_FOLDER_COUNTS__ = {};
+          window.__AGY_RUNTIME_WP__ = '';
+          applyTheme({ ...found.state, slideshowFolders: [], slideshowFolder: '' });
         }
         renderThemePanels(container);
       });
@@ -3326,43 +3497,60 @@
       });
     }
 
-    // Zero-Copy Local Folder Slideshow Controls (reads directly from disk via theme_daemon.js)
+    // Zero-Copy Local Multi-Folder Slideshow Controls (reads directly from disk via theme_daemon.js)
     const pickFolderBtn = container.querySelector('#agy-pick-folder-btn');
     const folderPathInput = container.querySelector('#agy-folder-path-input');
     const folderLoadBtn = container.querySelector('#agy-folder-load-btn');
     const slideToggle = container.querySelector('#agy-slide-toggle');
-    const slideShuffle = container.querySelector('#agy-slide-shuffle');
+    const slideOrder = container.querySelector('#agy-slide-order');
+    const slideRandomStart = container.querySelector('#agy-slide-random-start');
     const slideFx = container.querySelector('#agy-slide-fx');
     const slideSec = container.querySelector('#agy-slide-sec');
     const slideNext = container.querySelector('#agy-slide-next');
     const slideClear = container.querySelector('#agy-slide-clear');
 
     const folderStatusEl = container.querySelector('#agy-folder-status');
-    const activateFolderResult = async (res) => {
+    const syncMultiFolders = async (nextFolders, showFirst = true) => {
+      const cleanList = normalizeFoldersList(nextFolders, '');
+      if (cleanList.length === 0) {
+        window.__AGY_FOLDER_FILES__ = [];
+        window.__AGY_FOLDER_COUNTS__ = {};
+        window.__AGY_RUNTIME_WP__ = '';
+        localStorage.removeItem(STORAGE_SLIDESHOW_FOLDER);
+        localStorage.removeItem(STORAGE_SLIDESHOW_FOLDERS);
+        applyTheme({ slideshowFolders: [], slideshowFolder: '', slideshowOn: false, slideshowIdx: 0, customWp: '' });
+        renderThemePanels(container);
+        return;
+      }
+      const res = await callDaemonAction('listFolders', { folders: cleanList });
       if (!res || res._error) {
         if (folderStatusEl) {
           folderStatusEl.style.display = 'block';
-          folderStatusEl.textContent = 'Theme daemon did not respond. Restarting daemon or check path.';
-        }
-        return;
-      }
-      if (!res.folder) {
-        if (folderStatusEl) {
-          folderStatusEl.style.display = 'block';
-          folderStatusEl.textContent = 'No folder selected (or paste folder path above and click Load Path).';
+          folderStatusEl.textContent = 'Theme daemon did not respond. Restart daemon or check path.';
         }
         return;
       }
       if (!Array.isArray(res.files) || res.files.length === 0) {
         if (folderStatusEl) {
           folderStatusEl.style.display = 'block';
-          folderStatusEl.textContent = `No images found directly inside: ${res.folder}`;
+          folderStatusEl.textContent = `No images found inside: ${cleanList.join(', ')}`;
         }
         return;
       }
       window.__AGY_FOLDER_FILES__ = res.files;
-      applyTheme({ slideshowFolder: res.folder, slideshowOn: res.files.length > 1, slideshowIdx: 0, customWp: '' });
-      await showFolderSlideAt(0);
+      window.__AGY_FOLDER_COUNTS__ = res.counts || {};
+      const curSt = getState();
+      const startIdx = pickInitialSlideIdx(res.files.length, curSt, 0);
+      applyTheme({
+        slideshowFolders: res.folders || cleanList,
+        slideshowFolder: (res.folders && res.folders[0]) || cleanList[0] || '',
+        slideshowOn: res.files.length > 1 ? (curSt.slideshowOn || true) : false,
+        slideshowIdx: startIdx,
+        customWp: ''
+      });
+      if (showFirst) {
+        await showFolderSlideAt(startIdx);
+      }
       renderThemePanels(container);
     };
 
@@ -3370,32 +3558,51 @@
       pickFolderBtn.addEventListener('click', async () => {
         pickFolderBtn.textContent = 'Opening Folder...';
         const res = await callDaemonAction('pickFolder');
-        pickFolderBtn.textContent = 'Pick Folder (Zero-Copy)';
-        await activateFolderResult(res);
+        pickFolderBtn.textContent = '+ Add Folder (Zero-Copy)';
+        if (!res || res._error) {
+          if (folderStatusEl) {
+            folderStatusEl.style.display = 'block';
+            folderStatusEl.textContent = 'Theme daemon did not respond.';
+          }
+          return;
+        }
+        if (!res.folder) return;
+        const curFolders = getState().slideshowFolders || [];
+        await syncMultiFolders([...curFolders, res.folder], true);
       });
     }
     if (folderLoadBtn && folderPathInput) {
-      const doLoadPath = async () => {
+      const doAddPath = async () => {
         const dir = folderPathInput.value.trim().replace(/^"+|"+$/g, '');
         if (!dir) return;
-        folderLoadBtn.textContent = 'Loading...';
-        const res = await callDaemonAction('listFolder', { folder: dir });
-        folderLoadBtn.textContent = 'Load Path';
-        await activateFolderResult(res);
+        folderLoadBtn.textContent = 'Adding...';
+        const curFolders = getState().slideshowFolders || [];
+        await syncMultiFolders([...curFolders, dir], true);
+        folderLoadBtn.textContent = '+ Add Path';
       };
-      folderLoadBtn.addEventListener('click', doLoadPath);
+      folderLoadBtn.addEventListener('click', doAddPath);
       folderPathInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
-          doLoadPath();
+          doAddPath();
         }
       });
     }
+    container.querySelectorAll('.agy-folder-remove-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const remIdx = parseInt(btn.dataset.folderIdx, 10);
+        const curFolders = (getState().slideshowFolders || []).filter((_, i) => i !== remIdx);
+        await syncMultiFolders(curFolders, curFolders.length > 0);
+      });
+    });
     if (slideToggle) {
       slideToggle.addEventListener('change', (e) => applyTheme({ slideshowOn: e.target.checked }));
     }
-    if (slideShuffle) {
-      slideShuffle.addEventListener('change', (e) => applyTheme({ slideshowShuffle: e.target.checked }));
+    if (slideOrder) {
+      slideOrder.addEventListener('change', (e) => applyTheme({ slideshowShuffle: e.target.value === 'shuffle' }));
+    }
+    if (slideRandomStart) {
+      slideRandomStart.addEventListener('change', (e) => applyTheme({ slideshowRandomStart: e.target.checked }));
     }
     if (slideFx) {
       slideFx.addEventListener('change', (e) => applyTheme({ slideshowFx: e.target.checked }));
@@ -3413,10 +3620,12 @@
     if (slideClear) {
       slideClear.addEventListener('click', async () => {
         window.__AGY_FOLDER_FILES__ = [];
+        window.__AGY_FOLDER_COUNTS__ = {};
         window.__AGY_RUNTIME_WP__ = '';
         await saveSlidesToDb([]);
         localStorage.removeItem(STORAGE_SLIDESHOW_FOLDER);
-        applyTheme({ slideshowFolder: '', slideshowOn: false, slideshowIdx: 0, customWp: '' });
+        localStorage.removeItem(STORAGE_SLIDESHOW_FOLDERS);
+        applyTheme({ slideshowFolders: [], slideshowFolder: '', slideshowOn: false, slideshowIdx: 0, customWp: '' });
         renderThemePanels(container);
       });
     }
@@ -3876,11 +4085,14 @@
     window.__AGY_SIDEBAR_PANE_EL__ = null;
     applyTheme();
     const bootSt = getState();
-    if (bootSt.slideshowFolder) {
-      callDaemonAction('listFolder', { folder: bootSt.slideshowFolder }).then((res) => {
+    const bootFolders = normalizeFoldersList(bootSt.slideshowFolders, bootSt.slideshowFolder);
+    if (bootFolders.length > 0) {
+      callDaemonAction('listFolders', { folders: bootFolders }).then((res) => {
         if (res && Array.isArray(res.files) && res.files.length > 0) {
           window.__AGY_FOLDER_FILES__ = res.files;
-          showFolderSlideAt(bootSt.slideshowIdx || 0);
+          window.__AGY_FOLDER_COUNTS__ = res.counts || {};
+          const startIdx = pickInitialSlideIdx(res.files.length, bootSt, bootSt.slideshowIdx || 0);
+          showFolderSlideAt(startIdx, true);
           syncSlideshowTimer(getState());
         }
       });

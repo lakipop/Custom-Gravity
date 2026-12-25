@@ -91,16 +91,18 @@ foreach ($SearchDir in $ShortcutSearchDirs) {
 }
 
 if (-not $NoStartup) {
-    $StartupDir = [Environment]::GetFolderPath('Startup')
-    $ShortcutPath = Join-Path $StartupDir 'AntigravityCustomTheme.lnk'
-    $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
-    $Shortcut.TargetPath = 'wscript.exe'
-    $Shortcut.Arguments = """$VbsPath"""
-    $Shortcut.WorkingDirectory = $RepoRoot
-    $Shortcut.WindowStyle = 7
-    $Shortcut.Description = 'Antigravity Custom Theme Daemon'
-    $Shortcut.Save()
-    Write-Host "[install-win] Startup shortcut created: $ShortcutPath"
+    # Use standard per-user HKCU\...\Run registry key (no admin required, instant launch on login without Startup Folder delay)
+    $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $RunVal = "wscript.exe `"$VbsPath`""
+    New-ItemProperty -Path $RunKey -Name 'AntigravityCustomTheme' -Value $RunVal -PropertyType String -Force | Out-Null
+    Write-Host "[install-win] Instant per-user autostart registered in HKCU\...\Run (AntigravityCustomTheme)."
+
+    # Remove legacy Startup Folder shortcut if present to prevent duplicate launch or delayed boot
+    $LegacyLnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'AntigravityCustomTheme.lnk'
+    if (Test-Path $LegacyLnk) {
+        Remove-Item $LegacyLnk -Force -ErrorAction SilentlyContinue
+        Write-Host "[install-win] Removed legacy Startup shortcut: $LegacyLnk"
+    }
 }
 
 Write-Host "[install-win] Launching daemon via wscript.exe..."

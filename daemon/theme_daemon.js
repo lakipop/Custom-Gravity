@@ -29,6 +29,34 @@ function listFolderImages(dirPath) {
     }
 }
 
+function listMultipleFoldersImages(foldersInput) {
+    const rawList = Array.isArray(foldersInput) ? foldersInput : (foldersInput ? [foldersInput] : []);
+    const seenFolders = new Set();
+    const seenFiles = new Set();
+    const folders = [];
+    const files = [];
+    const counts = {};
+
+    for (const raw of rawList) {
+        const cleanDir = String(raw || '').trim().replace(/^"+|"+$/g, '');
+        if (!cleanDir) continue;
+        const normKey = process.platform === 'win32' ? cleanDir.toLowerCase() : cleanDir;
+        if (seenFolders.has(normKey)) continue;
+        seenFolders.add(normKey);
+        folders.push(cleanDir);
+        const dirFiles = listFolderImages(cleanDir);
+        counts[cleanDir] = dirFiles.length;
+        for (const f of dirFiles) {
+            const fKey = process.platform === 'win32' ? f.toLowerCase() : f;
+            if (!seenFiles.has(fKey)) {
+                seenFiles.add(fKey);
+                files.push(f);
+            }
+        }
+    }
+    return { folders, files, counts };
+}
+
 function readImageAsDataUri(filePath) {
     try {
         if (!filePath || !fs.existsSync(filePath)) return '';
@@ -323,6 +351,10 @@ function createSession(target) {
                     const files = listFolderImages(cleanDir);
                     log(`ThemeAction: listFolder -> ${cleanDir} (${files.length} images)`);
                     await reply({ folder: cleanDir, files });
+                } else if (req.action === 'listFolders') {
+                    const res = listMultipleFoldersImages(req.folders || []);
+                    log(`ThemeAction: listFolders -> ${res.folders.length} folder(s), ${res.files.length} images`);
+                    await reply(res);
                 } else if (req.action === 'readImage') {
                     const dataUrl = readImageAsDataUri(req.filePath || '');
                     await reply({ filePath: req.filePath || '', dataUrl });

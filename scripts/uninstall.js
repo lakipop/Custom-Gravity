@@ -65,11 +65,15 @@ function stopDaemon() {
 
 function removeAutoStart() {
     if (process.platform === 'win32') {
+        try {
+            execSync('reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v "AntigravityCustomTheme" /f', { stdio: 'ignore' });
+            console.log('[uninstall] Removed Windows HKCU\\...\\Run entry (AntigravityCustomTheme).');
+        } catch (_) {}
         const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
         const lnk = path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'AntigravityCustomTheme.lnk');
         if (fs.existsSync(lnk)) {
             fs.unlinkSync(lnk);
-            console.log(`[uninstall] Removed Windows Startup shortcut: ${lnk}`);
+            console.log(`[uninstall] Removed legacy Windows Startup shortcut: ${lnk}`);
         }
         if (fs.existsSync(VBS_FILE)) {
             fs.unlinkSync(VBS_FILE);
