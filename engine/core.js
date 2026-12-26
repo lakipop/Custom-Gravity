@@ -21,6 +21,7 @@
   const STORAGE_WP_POS_Y = 'agy_wp_pos_y_v3';
   const STORAGE_WP_ZOOM = 'agy_wp_zoom_v3';
   const STORAGE_WP_BLUR = 'agy_wp_blur_v3';
+  const STORAGE_WP_FIT_CONTAIN = 'agy_wp_fit_contain_v3';
   const STORAGE_CUSTOM_PRIMARY = 'agy_custom_primary_v3';
   const STORAGE_CUSTOM_SECONDARY = 'agy_custom_secondary_v3';
   const STORAGE_CUSTOM_TINT = 'agy_custom_tint_v3';
@@ -730,6 +731,7 @@
         uniform vec2 uSize2;
         uniform vec2 uShift;
         uniform float uZoom;
+        uniform float uFitContain;
         uniform vec3 uOverlayRgb;
         uniform float uOverlayAlpha;
         uniform float uProgress;
@@ -758,16 +760,24 @@
           }
           return v;
         }
-        vec2 coverUv(vec2 uv, vec2 imgSize) {
+        vec2 fitUv(vec2 uv, vec2 imgSize) {
           vec2 screenUv = vec2(uv.x, 1.0 - uv.y);
-          float scale = max(uRes.x / imgSize.x, uRes.y / imgSize.y) * uZoom;
+          float scale = uFitContain > 0.5
+            ? min(uRes.x / imgSize.x, uRes.y / imgSize.y)
+            : max(uRes.x / imgSize.x, uRes.y / imgSize.y) * uZoom;
           vec2 scaled = imgSize * scale;
-          vec2 pos = (screenUv * uRes - (uRes - scaled) * 0.5 - uShift) / scaled;
-          return clamp(pos, 0.001, 0.999);
+          vec2 shift = uFitContain > 0.5 ? vec2(0.0, 0.0) : uShift;
+          return (screenUv * uRes - (uRes - scaled) * 0.5 - shift) / scaled;
+        }
+        vec3 sampleFitted(sampler2D tex, vec2 uv) {
+          if (uFitContain > 0.5 && (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)) {
+            return uOverlayRgb;
+          }
+          return texture2D(tex, clamp(uv, 0.001, 0.999)).rgb;
         }
         void main() {
-          vec2 uv1 = coverUv(vUv, uSize1);
-          vec2 uv2 = coverUv(vUv, uSize2);
+          vec2 uv1 = fitUv(vUv, uSize1);
+          vec2 uv2 = fitUv(vUv, uSize2);
           float macro = fbm(vUv * vec2(7.0, 4.5));
           float grain = hash(floor(vUv * uRes * 0.35));
           float field = macro * 0.74 + grain * 0.26;
@@ -776,8 +786,8 @@
           float mask = smoothstep(field - soft, field + soft, p);
           float edge = mask * (1.0 - mask);
           vec2 jitter = (vec2(hash(vUv * 41.0), hash(vUv * 73.0)) - 0.5) * 0.004 * edge;
-          vec3 c1 = texture2D(uTex1, clamp(uv1 + jitter, 0.001, 0.999)).rgb;
-          vec3 c2 = texture2D(uTex2, clamp(uv2 - jitter, 0.001, 0.999)).rgb;
+          vec3 c1 = sampleFitted(uTex1, uv1 + jitter);
+          vec3 c2 = sampleFitted(uTex2, uv2 - jitter);
           vec3 blended = mix(c1, c2, mask);
           vec3 dimmed = mix(blended, uOverlayRgb, uOverlayAlpha);
           gl_FragColor = vec4(dimmed, 1.0);
@@ -836,6 +846,7 @@
       gl.uniform2f(gl.getUniformLocation(prog, 'uSize2'), img2.naturalWidth || cw, img2.naturalHeight || ch);
       gl.uniform2f(gl.getUniformLocation(prog, 'uShift'), shiftX, shiftY);
       gl.uniform1f(gl.getUniformLocation(prog, 'uZoom'), zoom);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uFitContain'), st.wpFitContain ? 1.0 : 0.0);
       gl.uniform3f(gl.getUniformLocation(prog, 'uOverlayRgb'), ovParts[0] || 0, ovParts[1] || 0, ovParts[2] || 0);
       gl.uniform1f(gl.getUniformLocation(prog, 'uOverlayAlpha'), ovAlpha);
       const uProgLoc = gl.getUniformLocation(prog, 'uProgress');
@@ -1004,6 +1015,7 @@
     wpPosY: 50,
     wpZoom: 100,
     wpBlur: 2,
+    wpFitContain: false,
     customPrimary: '#501902',
     customSecondary: '#f7cca1',
     customTint: '#190a00',
@@ -1231,6 +1243,9 @@
     const wpPosY = parseFiniteInt(localStorage.getItem(STORAGE_WP_POS_Y) ?? init.wpPosY, 50);
     const wpZoom = parseFiniteInt(localStorage.getItem(STORAGE_WP_ZOOM) ?? init.wpZoom, 100);
     const wpBlur = parseFiniteInt(localStorage.getItem(STORAGE_WP_BLUR) ?? init.wpBlur, 0);
+    const wpFitContain = localStorage.getItem(STORAGE_WP_FIT_CONTAIN) !== null
+      ? localStorage.getItem(STORAGE_WP_FIT_CONTAIN) === 'true'
+      : Boolean(init.wpFitContain);
     const customPrimary = localStorage.getItem(STORAGE_CUSTOM_PRIMARY) || init.customPrimary || '';
     const customSecondary = localStorage.getItem(STORAGE_CUSTOM_SECONDARY) || init.customSecondary || '';
     const customTint = localStorage.getItem(STORAGE_CUSTOM_TINT) || init.customTint || '';
@@ -1284,7 +1299,7 @@
     return {
       themeName, bubbleName, inputStyle, dimming, wpEnabled, customWp,
       userAvatar, agentAvatar, glassBlur, sideDim, centerDim, centerBlur, avatarSize, avatarRadius,
-      wpPosX, wpPosY, wpZoom, wpBlur, customPrimary, customSecondary, customTint,
+      wpPosX, wpPosY, wpZoom, wpBlur, wpFitContain, customPrimary, customSecondary, customTint,
       slideshowOn, slideshowSec, slideshowIdx, slideshowShuffle, slideshowRandomStart, slideshowFolder, slideshowFolders, slideshowFx,
       asciiMode, asciiDensity, asciiDetail, asciiClarity, asciiBoost, asciiColor, sceneId, scenePaused,
       compBg, compBorder, compRadius, compOpacity, compGlow,
@@ -1537,6 +1552,7 @@
       if (overrides.wpPosY !== undefined) localStorage.setItem(STORAGE_WP_POS_Y, String(overrides.wpPosY));
       if (overrides.wpZoom !== undefined) localStorage.setItem(STORAGE_WP_ZOOM, String(overrides.wpZoom));
       if (overrides.wpBlur !== undefined) localStorage.setItem(STORAGE_WP_BLUR, String(overrides.wpBlur));
+      if (overrides.wpFitContain !== undefined) localStorage.setItem(STORAGE_WP_FIT_CONTAIN, String(overrides.wpFitContain));
       if (overrides.customPrimary !== undefined) localStorage.setItem(STORAGE_CUSTOM_PRIMARY, overrides.customPrimary);
       if (overrides.customSecondary !== undefined) localStorage.setItem(STORAGE_CUSTOM_SECONDARY, overrides.customSecondary);
       if (overrides.customTint !== undefined) localStorage.setItem(STORAGE_CUSTOM_TINT, overrides.customTint);
@@ -1708,8 +1724,8 @@
     const overlayRgb = mainTheme.overlayRgb || '10, 7, 6';
     const shiftX = ((st.wpPosX - 50) * 0.8).toFixed(1);
     const shiftY = ((st.wpPosY - 50) * 0.8).toFixed(1);
-    const bgPosition = `calc(50% + ${shiftX}vw) calc(50% + ${shiftY}vh)`;
-    const bgSize = st.wpZoom > 100 ? `${st.wpZoom}% auto` : 'cover';
+    const bgPosition = st.wpFitContain ? 'center center' : `calc(50% + ${shiftX}vw) calc(50% + ${shiftY}vh)`;
+    const bgSize = st.wpFitContain ? 'contain' : (st.wpZoom > 100 ? `${st.wpZoom}% auto` : 'cover');
     const secondaryGlowStop = mainTheme.secondaryGlow
       ? `, radial-gradient(circle at 22% 72%, ${mainTheme.secondaryGlow} 0%, transparent 55%)`
       : '';
@@ -2820,6 +2836,10 @@
               <input id="agy-wpblur-slider" type="range" min="0" max="14" value="${st.wpBlur}" style="width: 78px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
               <span id="agy-wpblur-val" style="min-width: 30px;">${st.wpBlur}px</span>
             </label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel}; cursor: pointer;" title="Fit the entire image inside the window without cropping (centers portrait & landscape photos cleanly)">
+              <input id="agy-wpfit-contain" type="checkbox" ${st.wpFitContain ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
+              No Crop (Fit)
+            </label>
             <button id="agy-wppos-reset" type="button" style="padding: 4px 9px; border-radius: 7px; background: transparent; border: 1px solid ${mBorder}; color: ${mMuted}; font-size: 11.5px; cursor: pointer;">Center</button>
           </div>
         </div>
@@ -3434,6 +3454,11 @@
     bindRange('#agy-wpy-slider', '#agy-wpy-val', '%', 'wpPosY');
     bindRange('#agy-wpzoom-slider', '#agy-wpzoom-val', '%', 'wpZoom');
     bindRange('#agy-wpblur-slider', '#agy-wpblur-val', 'px', 'wpBlur');
+
+    const wpFitEl = container.querySelector('#agy-wpfit-contain');
+    if (wpFitEl) {
+      wpFitEl.addEventListener('change', (e) => applyTheme({ wpFitContain: e.target.checked }));
+    }
 
     const wpPosReset = container.querySelector('#agy-wppos-reset');
     if (wpPosReset) {
