@@ -72,7 +72,7 @@
         delete window.__AGY_DAEMON_CBS__[reqId];
         resolve({ _error: 'CALL_FAILED' });
       }
-      const timeoutMs = action === 'pickFolder' ? 125000 : (action === 'scanGitActivity' ? 25000 : 6000);
+      const timeoutMs = action === 'pickFolder' ? 125000 : (action === 'scanGitActivity' ? 60000 : 6000);
       setTimeout(() => {
         if (window.__AGY_DAEMON_CBS__[reqId]) {
           delete window.__AGY_DAEMON_CBS__[reqId];
@@ -4042,10 +4042,33 @@
     }
   }
 
-  // ===== Git Activity Heatmap Engine (Top Bar Pill + Expandable/Pinnable Strip + Dynamic Per-Project Hover Tooltip) =====
+  // ===== Git Activity Heatmap Engine (Top Bar Pill + Hover/Click-Lock Strip + Dynamic Per-Project Hover Tooltip) =====
   window.__AGY_GIT_DATA__ = window.__AGY_GIT_DATA__ || null;
   window.__AGY_GIT_LOADING__ = window.__AGY_GIT_LOADING__ || false;
   window.__AGY_GIT_OPEN__ = window.__AGY_GIT_OPEN__ || false;
+  window.__AGY_GIT_LOCKED__ = window.__AGY_GIT_LOCKED__ || false;
+  window.__AGY_GIT_HOVER_TIMER__ = window.__AGY_GIT_HOVER_TIMER__ || 0;
+
+  function cancelGitHoverClose() {
+    if (window.__AGY_GIT_HOVER_TIMER__) {
+      clearTimeout(window.__AGY_GIT_HOVER_TIMER__);
+      window.__AGY_GIT_HOVER_TIMER__ = 0;
+    }
+  }
+
+  function scheduleGitHoverClose() {
+    cancelGitHoverClose();
+    window.__AGY_GIT_HOVER_TIMER__ = setTimeout(() => {
+      window.__AGY_GIT_HOVER_TIMER__ = 0;
+      const cur = getState();
+      if (!window.__AGY_GIT_LOCKED__ && !cur.gitPinned) {
+        window.__AGY_GIT_OPEN__ = false;
+        const bar = document.getElementById('agy-git-heatmap-bar');
+        if (bar) bar.remove();
+        hideGitDayTooltip();
+      }
+    }, 260);
+  }
 
   function formatLocalYmd(dateObj) {
     const y = dateObj.getFullYear();
@@ -4162,13 +4185,29 @@
       pill.id = 'agy-topbar-git-pill';
       pill.type = 'button';
       pill.style.cssText = 'display:inline-flex;align-items:center;gap:5px;margin-right:6px;padding:2px 8px;height:26px;border-radius:8px;background:rgba(12,10,12,0.42);border:1px solid rgba(255,255,255,0.13);color:rgba(248,250,252,0.92);font-size:11.5px;font-weight:600;cursor:pointer;-webkit-app-region:no-drag;app-region:no-drag;transition:background-color 0.15s ease,border-color 0.15s ease;';
-      pill.addEventListener('mouseenter', () => { pill.style.background = 'rgba(255,255,255,0.12)'; });
-      pill.addEventListener('mouseleave', () => { pill.style.background = 'rgba(12,10,12,0.42)'; });
+      pill.addEventListener('mouseenter', () => {
+        pill.style.background = 'rgba(255,255,255,0.12)';
+        cancelGitHoverClose();
+        const cur = getState();
+        if (!window.__AGY_GIT_OPEN__ && !cur.gitPinned) {
+          window.__AGY_GIT_OPEN__ = true;
+          const bMain = THEMES[cur.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
+          const mTh = { ...bMain, primary: cur.customPrimary || bMain.primary, secondary: cur.customSecondary || bMain.secondary };
+          renderGitHeatmapBar(cur, mTh);
+          if (!window.__AGY_GIT_DATA__ || window.__AGY_GIT_DATA__.repoCount === 0) fetchGitActivity(false);
+        }
+      });
+      pill.addEventListener('mouseleave', () => {
+        pill.style.background = 'rgba(12,10,12,0.42)';
+        scheduleGitHoverClose();
+      });
       pill.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
+        cancelGitHoverClose();
         const cur = getState();
-        if (window.__AGY_GIT_OPEN__ || cur.gitPinned) {
+        if (window.__AGY_GIT_LOCKED__ || cur.gitPinned) {
+          window.__AGY_GIT_LOCKED__ = false;
           window.__AGY_GIT_OPEN__ = false;
           if (cur.gitPinned) applyTheme({ gitPinned: false });
           else {
@@ -4177,11 +4216,12 @@
             hideGitDayTooltip();
           }
         } else {
+          window.__AGY_GIT_LOCKED__ = true;
           window.__AGY_GIT_OPEN__ = true;
           const bMain = THEMES[cur.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
           const mTh = { ...bMain, primary: cur.customPrimary || bMain.primary, secondary: cur.customSecondary || bMain.secondary };
           renderGitHeatmapBar(cur, mTh);
-          if (!window.__AGY_GIT_DATA__) fetchGitActivity(false);
+          if (!window.__AGY_GIT_DATA__ || window.__AGY_GIT_DATA__.repoCount === 0) fetchGitActivity(false);
         }
       });
       const wpCtrl = document.getElementById('agy-topbar-wp-controls');
@@ -4288,7 +4328,13 @@
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const palObj = GIT_HEATMAP_PALETTES.find(p => p.id === st.gitPalette) || GIT_HEATMAP_PALETTES[2];
 
-    bar.style.cssText = `position:fixed;top:40px;left:50%;transform:translateX(-50%);box-sizing:border-box;width:min(calc(100vw - 48px), 690px);max-width:calc(100vw - 48px);z-index:9998;border-radius:12px;background:rgb(${ovStr});border:1px solid ${mainTheme.borderColor || 'rgba(255,255,255,0.16)'};color:#f4f4f5;padding:10px 14px 9px 14px;font-family:system-ui,-apple-system,sans-serif;-webkit-app-region:no-drag;app-region:no-drag;`;
+    bar.style.cssText = `position:fixed;top:40px;left:50%;transform:translateX(-50%);box-sizing:border-box;width:min(calc(100vw - 36px), 820px);max-width:calc(100vw - 36px);z-index:9998;border-radius:12px;background:rgb(${ovStr});border:1px solid ${mainTheme.borderColor || 'rgba(255,255,255,0.16)'};color:#f4f4f5;padding:11px 16px 10px 16px;font-family:system-ui,-apple-system,sans-serif;-webkit-app-region:no-drag;app-region:no-drag;`;
+
+    if (!bar.dataset.agyHoverBound) {
+      bar.dataset.agyHoverBound = '1';
+      bar.addEventListener('mouseenter', () => cancelGitHoverClose());
+      bar.addEventListener('mouseleave', () => scheduleGitHoverClose());
+    }
 
     const hasData = Boolean(data && (data.repoCount > 0 || data.totalCommits > 0));
     const yearOpts = [
@@ -4331,16 +4377,16 @@
       ` : `
         <div id="agy-git-grid-scroll" style="overflow-x:auto;padding-bottom:3px;">
           <div style="display:inline-flex;gap:5px;align-items:flex-start;">
-            <div style="display:flex;flex-direction:column;gap:2px;padding-top:14px;font-size:9px;color:#71717a;user-select:none;">
-              <span style="height:9.5px;"></span>
-              <span style="height:9.5px;line-height:9.5px;">Mon</span>
-              <span style="height:9.5px;"></span>
-              <span style="height:9.5px;line-height:9.5px;">Wed</span>
-              <span style="height:9.5px;"></span>
-              <span style="height:9.5px;line-height:9.5px;">Fri</span>
-              <span style="height:9.5px;"></span>
+            <div style="display:flex;flex-direction:column;gap:2.5px;padding-top:15px;font-size:9.5px;color:#71717a;user-select:none;">
+              <span style="height:10.5px;"></span>
+              <span style="height:10.5px;line-height:10.5px;">Mon</span>
+              <span style="height:10.5px;"></span>
+              <span style="height:10.5px;line-height:10.5px;">Wed</span>
+              <span style="height:10.5px;"></span>
+              <span style="height:10.5px;line-height:10.5px;">Fri</span>
+              <span style="height:10.5px;"></span>
             </div>
-            <div style="display:flex;gap:2px;">
+            <div style="display:flex;gap:2.5px;">
               ${weeks.map((wk, wIdx) => {
                 const firstDay = wk[0];
                 const prevWk = weeks[wIdx - 1];
@@ -4349,15 +4395,15 @@
                   mLabel = (selYear === 'all' && firstDay.month === 0) ? String(firstDay.year) : MONTHS[firstDay.month];
                 }
                 return `
-                  <div style="display:flex;flex-direction:column;gap:2px;">
-                    <div style="height:12px;font-size:9px;color:#a1a1aa;line-height:12px;white-space:nowrap;user-select:none;">${mLabel}</div>
+                  <div style="display:flex;flex-direction:column;gap:2.5px;">
+                    <div style="height:13px;font-size:9.5px;color:#a1a1aa;line-height:13px;white-space:nowrap;user-select:none;">${mLabel}</div>
                     ${wk.map(cell => {
                       if (!cell.inRange) {
-                        return `<div style="width:9.5px;height:9.5px;border-radius:2px;opacity:0;"></div>`;
+                        return `<div style="width:10.5px;height:10.5px;border-radius:2.5px;opacity:0;"></div>`;
                       }
                       const lv = levelFor(cell.cnt);
                       const bg = lv === 0 ? 'rgba(255,255,255,0.065)' : stops[lv - 1];
-                      return `<div class="agy-git-cell" data-ymd="${cell.ymd}" style="width:9.5px;height:9.5px;border-radius:2px;background:${bg};cursor:pointer;transition:transform 0.1s ease;"></div>`;
+                      return `<div class="agy-git-cell" data-ymd="${cell.ymd}" style="width:10.5px;height:10.5px;border-radius:2.5px;background:${bg};cursor:pointer;transition:transform 0.1s ease;"></div>`;
                     }).join('')}
                   </div>
                 `;
@@ -4411,6 +4457,7 @@
     const closeBtn = bar.querySelector('#agy-git-bar-close');
     if (closeBtn) {
       closeBtn.addEventListener('click', () => {
+        window.__AGY_GIT_LOCKED__ = false;
         window.__AGY_GIT_OPEN__ = false;
         hideGitDayTooltip();
         if (getState().gitPinned) applyTheme({ gitPinned: false });
@@ -4804,6 +4851,9 @@
     window.__AGY_SIDEBAR_PANE_EL__ = null;
     applyTheme();
     const bootSt = getState();
+    if (window.__AGY_GIT_DATA__ && window.__AGY_GIT_DATA__.repoCount === 0) {
+      window.__AGY_GIT_DATA__ = null;
+    }
     if (bootSt.gitEnabled) {
       fetchGitActivity(false);
     }

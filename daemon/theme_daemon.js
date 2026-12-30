@@ -89,13 +89,13 @@ function discoverGitRepos(rootsInput) {
         repos.push({ name: path.basename(dir) || dir, path: dir });
     };
     const walk = (dir, depth) => {
-        if (!dir || depth > 2 || !fs.existsSync(dir)) return;
+        if (!dir || depth > 1 || !fs.existsSync(dir)) return;
         try {
             if (fs.existsSync(path.join(dir, '.git'))) {
                 addRepo(dir);
-                if (depth > 0) return;
+                return;
             }
-            if (depth >= 2) return;
+            if (depth >= 1) return;
             const entries = fs.readdirSync(dir, { withFileTypes: true });
             for (const e of entries) {
                 if (!e.isDirectory() || GIT_SKIP_DIRS.has(e.name) || e.name.startsWith('.')) continue;
@@ -172,7 +172,7 @@ async function scanGitActivity(rootsInput, authorOnly = false, force = false) {
     const yearSet = new Set();
     let totalCommits = 0;
 
-    const BATCH = 6;
+    const BATCH = 16;
     for (let i = 0; i < repos.length; i += BATCH) {
         const slice = repos.slice(i, i + BATCH);
         const results = await Promise.all(slice.map((r) => readRepoCommitDates(r.path, authorFilter)));
