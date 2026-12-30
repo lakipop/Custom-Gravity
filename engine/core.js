@@ -50,6 +50,7 @@
   const STORAGE_GIT_CUSTOM_COLOR = 'agy_git_custom_color_v3';
   const STORAGE_GIT_AUTHOR_ONLY = 'agy_git_author_only_v3';
   const STORAGE_GIT_YEAR = 'agy_git_year_v3';
+  const STORAGE_GIT_POSITION = 'agy_git_position_v3';
   const STORAGE_COMP_BG = 'agy_comp_bg_v3';
 
   // Promise bridge to local theme_daemon.js for zero-copy local folder reading
@@ -1119,6 +1120,7 @@
     gitCustomColor: '#8fb996',
     gitAuthorOnly: false,
     gitYear: 'recent',
+    gitPosition: 'top',
     compBg: '',
     compBorder: '',
     compRadius: 16,
@@ -1399,6 +1401,7 @@
       ? localStorage.getItem(STORAGE_GIT_AUTHOR_ONLY) === 'true'
       : Boolean(init.gitAuthorOnly);
     const gitYear = localStorage.getItem(STORAGE_GIT_YEAR) || init.gitYear || 'recent';
+    const gitPosition = localStorage.getItem(STORAGE_GIT_POSITION) || init.gitPosition || 'top';
     const compBg = localStorage.getItem(STORAGE_COMP_BG) || init.compBg || '';
     const compBorder = localStorage.getItem(STORAGE_COMP_BORDER) || init.compBorder || '';
     const compRadius = parseFiniteInt(localStorage.getItem(STORAGE_COMP_RADIUS) ?? init.compRadius, 16);
@@ -1419,7 +1422,7 @@
       wpPosX, wpPosY, wpZoom, wpBlur, wpFitContain, customPrimary, customSecondary, customTint,
       slideshowOn, slideshowSec, slideshowIdx, slideshowShuffle, slideshowRandomStart, slideshowFolder, slideshowFolders, slideshowFx,
       asciiMode, asciiDensity, asciiDetail, asciiClarity, asciiBoost, asciiColor, sceneId, scenePaused,
-      gitEnabled, gitPinned, gitRoots, gitPalette, gitCustomColor, gitAuthorOnly, gitYear,
+      gitEnabled, gitPinned, gitRoots, gitPalette, gitCustomColor, gitAuthorOnly, gitYear, gitPosition,
       compBg, compBorder, compRadius, compOpacity, compGlow,
       userBubBg, userBubText, userBubOpacity, userBorderless, aiBubBg, aiBubOpacity, aiBorderless
     };
@@ -1704,6 +1707,7 @@
       if (overrides.gitCustomColor !== undefined) localStorage.setItem(STORAGE_GIT_CUSTOM_COLOR, overrides.gitCustomColor);
       if (overrides.gitAuthorOnly !== undefined) localStorage.setItem(STORAGE_GIT_AUTHOR_ONLY, String(overrides.gitAuthorOnly));
       if (overrides.gitYear !== undefined) localStorage.setItem(STORAGE_GIT_YEAR, String(overrides.gitYear));
+      if (overrides.gitPosition !== undefined) localStorage.setItem(STORAGE_GIT_POSITION, String(overrides.gitPosition));
       if (overrides.compBg !== undefined) localStorage.setItem(STORAGE_COMP_BG, overrides.compBg);
       if (overrides.compBorder !== undefined) localStorage.setItem(STORAGE_COMP_BORDER, overrides.compBorder);
       if (overrides.compRadius !== undefined) localStorage.setItem(STORAGE_COMP_RADIUS, String(overrides.compRadius));
@@ -3241,11 +3245,18 @@
               <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                 <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel}; cursor: pointer;">
                   <input id="agy-git-enabled" type="checkbox" ${st.gitEnabled ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
-                  Show Top Bar Pill
+                  Show Pill
+                </label>
+                <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel};">
+                  <span>Position</span>
+                  <select id="agy-git-position" style="background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; border-radius: 6px; padding: 3px 7px; font-size: 11.5px; cursor: pointer;">
+                    <option value="top" ${st.gitPosition !== 'bottom' ? 'selected' : ''}>Top Bar (Drop Down)</option>
+                    <option value="bottom" ${st.gitPosition === 'bottom' ? 'selected' : ''}>Bottom Composer (Pop Up)</option>
+                  </select>
                 </label>
                 <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel}; cursor: pointer;">
                   <input id="agy-git-pinned" type="checkbox" ${st.gitPinned ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
-                  Pin Strip at Top
+                  Pin Open
                 </label>
                 <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel}; cursor: pointer;" title="Filter commits to your global git user.email / user.name">
                   <input id="agy-git-author-only" type="checkbox" ${st.gitAuthorOnly ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
@@ -3959,6 +3970,7 @@
 
     // Git Activity Tab Event Handlers
     const gitEnabledEl = container.querySelector('#agy-git-enabled');
+    const gitPositionEl = container.querySelector('#agy-git-position');
     const gitPinnedEl = container.querySelector('#agy-git-pinned');
     const gitAuthorEl = container.querySelector('#agy-git-author-only');
     const gitRefreshBtn = container.querySelector('#agy-git-refresh-btn');
@@ -3969,6 +3981,13 @@
 
     if (gitEnabledEl) {
       gitEnabledEl.addEventListener('change', (e) => applyTheme({ gitEnabled: e.target.checked }));
+    }
+    if (gitPositionEl) {
+      gitPositionEl.addEventListener('change', (e) => {
+        const oldPill = document.getElementById('agy-topbar-git-pill');
+        if (oldPill) oldPill.remove();
+        applyTheme({ gitPosition: e.target.value });
+      });
     }
     if (gitPinnedEl) {
       gitPinnedEl.addEventListener('change', (e) => {
@@ -4173,18 +4192,36 @@
       if (existing) existing.remove();
       return;
     }
-    const toolbar = document.querySelector('[data-testid="pane-titlebar-toolbar"]')
-      || document.querySelector('.agy-shell [class*="@container/titlebar"]');
-    if (!toolbar) return;
+    const isBottom = st.gitPosition === 'bottom';
+    let targetHost = null;
+    if (isBottom) {
+      const compToolbar = document.querySelector('.surface-composer [data-testid="input-box-bottom-toolbar"]')
+        || document.querySelector('[data-testid="input-box-bottom-toolbar"]');
+      if (compToolbar) {
+        targetHost = compToolbar.querySelector('.ml-auto') || compToolbar;
+      }
+    }
+    if (!targetHost) {
+      targetHost = document.querySelector('[data-testid="pane-titlebar-toolbar"]')
+        || document.querySelector('.agy-shell [class*="@container/titlebar"]');
+    }
+    if (!targetHost) return;
 
     const stops = resolveGitPaletteStops(st.gitPalette, st.gitCustomColor, mainTheme);
     const stats = computeGitSummaryStats(window.__AGY_GIT_DATA__);
     let pill = existing;
+    if (pill && pill.parentNode !== targetHost) {
+      pill.remove();
+      pill = null;
+    }
     if (!pill) {
       pill = document.createElement('button');
       pill.id = 'agy-topbar-git-pill';
       pill.type = 'button';
-      pill.style.cssText = 'display:inline-flex;align-items:center;gap:5px;margin-right:6px;padding:2px 8px;height:26px;border-radius:8px;background:rgba(12,10,12,0.42);border:1px solid rgba(255,255,255,0.13);color:rgba(248,250,252,0.92);font-size:11.5px;font-weight:600;cursor:pointer;-webkit-app-region:no-drag;app-region:no-drag;transition:background-color 0.15s ease,border-color 0.15s ease;';
+      const baseStyle = isBottom
+        ? 'display:inline-flex;align-items:center;gap:5px;margin-right:4px;padding:3px 7px;height:24px;border-radius:7px;background:transparent;border:none;color:rgba(248,250,252,0.88);font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color 0.15s ease;'
+        : 'display:inline-flex;align-items:center;gap:5px;margin-right:6px;padding:2px 8px;height:26px;border-radius:8px;background:rgba(12,10,12,0.38);border:none;color:rgba(248,250,252,0.92);font-size:11.5px;font-weight:600;cursor:pointer;-webkit-app-region:no-drag;app-region:no-drag;transition:background-color 0.15s ease;';
+      pill.style.cssText = baseStyle;
       pill.addEventListener('mouseenter', () => {
         pill.style.background = 'rgba(255,255,255,0.12)';
         cancelGitHoverClose();
@@ -4198,7 +4235,7 @@
         }
       });
       pill.addEventListener('mouseleave', () => {
-        pill.style.background = 'rgba(12,10,12,0.42)';
+        pill.style.background = isBottom ? 'transparent' : 'rgba(12,10,12,0.38)';
         scheduleGitHoverClose();
       });
       pill.addEventListener('click', (e) => {
@@ -4224,17 +4261,21 @@
           if (!window.__AGY_GIT_DATA__ || window.__AGY_GIT_DATA__.repoCount === 0) fetchGitActivity(false);
         }
       });
-      const wpCtrl = document.getElementById('agy-topbar-wp-controls');
-      if (wpCtrl && wpCtrl.parentNode === toolbar) {
-        toolbar.insertBefore(pill, wpCtrl.nextSibling);
+      if (isBottom) {
+        targetHost.insertBefore(pill, targetHost.firstChild);
       } else {
-        toolbar.insertBefore(pill, toolbar.firstChild);
+        const wpCtrl = document.getElementById('agy-topbar-wp-controls');
+        if (wpCtrl && wpCtrl.parentNode === targetHost) {
+          targetHost.insertBefore(pill, wpCtrl.nextSibling);
+        } else {
+          targetHost.insertBefore(pill, targetHost.firstChild);
+        }
       }
     }
     const labelText = window.__AGY_GIT_DATA__ ? `${stats.todayCount}` : 'Git';
     pill.title = window.__AGY_GIT_DATA__
-      ? `Git Activity — Today: ${stats.todayCount} · Streak: ${stats.streak}d · Total: ${window.__AGY_GIT_DATA__.totalCommits.toLocaleString()} (Click to toggle heatmap)`
-      : 'Git Activity Heatmap (Click to view commit history)';
+      ? `Git Activity — Today: ${stats.todayCount} · Streak: ${stats.streak}d · Total: ${window.__AGY_GIT_DATA__.totalCommits.toLocaleString()} (Hover to preview, click to lock)`
+      : 'Git Activity Heatmap (Hover to preview, click to lock)';
     pill.innerHTML = `
       <span style="display:inline-grid;grid-template-columns:repeat(2,5px);gap:1.5px;">
         <span style="width:5px;height:5px;border-radius:1.5px;background:${stops[0]};"></span>
@@ -4244,6 +4285,65 @@
       </span>
       <span>${escapeHtml(labelText)}</span>
     `;
+  }
+
+  function positionGitHeatmapBar(bar, st) {
+    if (!bar) return;
+    const isBottom = st.gitPosition === 'bottom';
+    const centerPane = document.querySelector('[data-main-content-body="true"]');
+    const compCard = document.querySelector('.surface-composer-card') || document.querySelector('.surface-composer');
+    const pad = 12;
+
+    if (isBottom && compCard) {
+      const cr = compCard.getBoundingClientRect();
+      const maxW = Math.max(280, Math.min(cr.width, window.innerWidth - 24));
+      const left = Math.max(12, Math.min(cr.left, window.innerWidth - maxW - 12));
+      const bottomPx = Math.max(68, window.innerHeight - cr.top + 8);
+      bar.style.left = `${Math.round(left)}px`;
+      bar.style.width = `${Math.round(maxW)}px`;
+      bar.style.top = 'auto';
+      bar.style.bottom = `${Math.round(bottomPx)}px`;
+      bar.style.transform = 'none';
+      return;
+    }
+
+    if (centerPane) {
+      const pr = centerPane.getBoundingClientRect();
+      if (pr.width > 240) {
+        const availW = Math.max(280, pr.width - pad * 2);
+        const w = Math.min(availW, 820);
+        const left = pr.left + (pr.width - w) / 2;
+        bar.style.left = `${Math.round(Math.max(10, left))}px`;
+        bar.style.width = `${Math.round(w)}px`;
+        bar.style.top = '42px';
+        bar.style.bottom = 'auto';
+        bar.style.transform = 'none';
+        return;
+      }
+    }
+
+    bar.style.left = '50%';
+    bar.style.transform = 'translateX(-50%)';
+    bar.style.width = 'min(calc(100vw - 36px), 780px)';
+    bar.style.top = '42px';
+    bar.style.bottom = 'auto';
+  }
+
+  function ensureGitResizeObserver() {
+    if (window.__AGY_GIT_RO__) return;
+    const update = () => {
+      const bar = document.getElementById('agy-git-heatmap-bar');
+      if (bar) positionGitHeatmapBar(bar, getState());
+    };
+    window.addEventListener('resize', update);
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(update);
+      const pane = document.querySelector('[data-main-content-body="true"]');
+      if (pane) ro.observe(pane);
+      const comp = document.querySelector('.surface-composer-card');
+      if (comp) ro.observe(comp);
+      window.__AGY_GIT_RO__ = ro;
+    }
   }
 
   function renderGitHeatmapBar(st, mainTheme) {
@@ -4328,7 +4428,13 @@
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const palObj = GIT_HEATMAP_PALETTES.find(p => p.id === st.gitPalette) || GIT_HEATMAP_PALETTES[2];
 
-    bar.style.cssText = `position:fixed;top:40px;left:50%;transform:translateX(-50%);box-sizing:border-box;width:min(calc(100vw - 36px), 820px);max-width:calc(100vw - 36px);z-index:9998;border-radius:12px;background:rgb(${ovStr});border:1px solid ${mainTheme.borderColor || 'rgba(255,255,255,0.16)'};color:#f4f4f5;padding:11px 16px 10px 16px;font-family:system-ui,-apple-system,sans-serif;-webkit-app-region:no-drag;app-region:no-drag;`;
+    const cRgb = hexToRgb(st.compBg) || hexToRgb(st.customTint);
+    const surfaceBg = cRgb ? `rgb(${cRgb[0]}, ${cRgb[1]}, ${cRgb[2]})` : `rgb(${ovStr})`;
+    const ctrlBg = 'rgba(255,255,255,0.065)';
+
+    bar.style.cssText = `position:fixed;box-sizing:border-box;z-index:9998;border-radius:14px;background:${surfaceBg};border:none;color:#f4f4f5;padding:9px 12px 8px 12px;font-family:system-ui,-apple-system,sans-serif;-webkit-app-region:no-drag;app-region:no-drag;`;
+    positionGitHeatmapBar(bar, st);
+    ensureGitResizeObserver();
 
     if (!bar.dataset.agyHoverBound) {
       bar.dataset.agyHoverBound = '1';
@@ -4339,52 +4445,52 @@
     const hasData = Boolean(data && (data.repoCount > 0 || data.totalCommits > 0));
     const yearOpts = [
       { val: 'recent', label: 'Last 12m' },
-      { val: 'all', label: 'All History' },
+      { val: 'all', label: 'All' },
       ...years.map(y => ({ val: String(y), label: String(y) }))
     ];
 
     bar.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span style="font-size:12.5px;font-weight:700;color:#fafafa;">Git Activity</span>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+          <span style="font-size:12px;font-weight:700;color:#fafafa;">Git</span>
           ${hasData ? `
-            <span style="font-size:11px;color:#d4d4d8;"><strong>${rangeTotal.toLocaleString()}</strong> commits</span>
-            <span style="font-size:11px;color:#a1a1aa;">·</span>
-            <span style="font-size:11px;color:#d4d4d8;"><strong>${rangeActive}</strong> days</span>
-            <span style="font-size:11px;color:#a1a1aa;">·</span>
+            <span style="font-size:11px;color:#d4d4d8;"><strong>${rangeTotal.toLocaleString()}</strong></span>
+            <span style="font-size:10.5px;color:#71717a;">·</span>
+            <span style="font-size:11px;color:#a1a1aa;">${rangeActive}d</span>
+            <span style="font-size:10.5px;color:#71717a;">·</span>
             <span style="font-size:11px;color:${stops[3]};font-weight:600;">${stats.streak}d streak</span>
-            <span style="font-size:11px;color:#a1a1aa;">·</span>
+            <span style="font-size:10.5px;color:#71717a;">·</span>
             <span style="font-size:11px;color:#a1a1aa;">${data.repoCount} repos</span>
           ` : ''}
         </div>
-        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-          <select id="agy-git-year-sel" style="background:rgba(255,255,255,0.07);color:#f4f4f5;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">
+        <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+          <select id="agy-git-year-sel" style="background:${ctrlBg};color:#e4e4e7;border:none;border-radius:6px;padding:3px 6px;font-size:11px;cursor:pointer;outline:none;">
             ${yearOpts.map(o => `<option value="${o.val}" style="background:#18181b;color:#f4f4f5;" ${selYear === o.val ? 'selected' : ''}>${o.label}</option>`).join('')}
           </select>
-          <button id="agy-git-bar-pin" type="button" title="Pin heatmap strip at top" style="padding:2px 7px;border-radius:6px;background:${st.gitPinned ? mainTheme.primary : 'rgba(255,255,255,0.07)'};color:${st.gitPinned ? '#090d16' : '#e4e4e7'};border:1px solid rgba(255,255,255,0.14);font-size:11px;font-weight:600;cursor:pointer;">${st.gitPinned ? 'Pinned' : 'Pin'}</button>
-          <button id="agy-git-bar-refresh" type="button" title="Rescan local Git repos" style="padding:2px 7px;border-radius:6px;background:rgba(255,255,255,0.07);color:#e4e4e7;border:1px solid rgba(255,255,255,0.14);font-size:11px;cursor:pointer;">Refresh</button>
-          <button id="agy-git-bar-settings" type="button" title="Open Git Activity settings & palettes" style="padding:2px 7px;border-radius:6px;background:rgba(255,255,255,0.07);color:#e4e4e7;border:1px solid rgba(255,255,255,0.14);font-size:11px;cursor:pointer;">Themes</button>
-          <button id="agy-git-bar-close" type="button" title="Close" style="padding:1px 6px;border-radius:6px;background:transparent;color:#a1a1aa;border:1px solid rgba(255,255,255,0.12);font-size:12px;cursor:pointer;">&times;</button>
+          <button id="agy-git-bar-pin" type="button" title="Pin open" style="padding:3px 7px;border-radius:6px;background:${st.gitPinned ? mainTheme.primary : ctrlBg};color:${st.gitPinned ? '#090d16' : '#e4e4e7'};border:none;font-size:11px;font-weight:600;cursor:pointer;">${st.gitPinned ? 'Pinned' : 'Pin'}</button>
+          <button id="agy-git-bar-refresh" type="button" title="Rescan repos" style="padding:3px 7px;border-radius:6px;background:${ctrlBg};color:#e4e4e7;border:none;font-size:11px;cursor:pointer;">Refresh</button>
+          <button id="agy-git-bar-settings" type="button" title="Themes, Position & Folders" style="padding:3px 7px;border-radius:6px;background:${ctrlBg};color:#e4e4e7;border:none;font-size:11px;cursor:pointer;">Themes</button>
+          <button id="agy-git-bar-close" type="button" title="Close" style="padding:2px 6px;border-radius:6px;background:transparent;color:#a1a1aa;border:none;font-size:13px;line-height:1;cursor:pointer;">&times;</button>
         </div>
       </div>
       ${window.__AGY_GIT_LOADING__ && !hasData ? `
-        <div style="padding:18px;text-align:center;font-size:12px;color:#a1a1aa;">Scanning local Git repositories...</div>
+        <div style="padding:14px;text-align:center;font-size:11.5px;color:#a1a1aa;">Scanning local Git repositories...</div>
       ` : (!hasData ? `
-        <div style="padding:14px 12px;text-align:center;border-radius:9px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);font-size:12px;color:#d4d4d8;">
-          No Git repositories found in default project folders.
-          <button id="agy-git-bar-setup-btn" type="button" style="margin-left:8px;padding:4px 10px;border-radius:7px;background:${mainTheme.primary};color:#090d16;font-weight:600;font-size:11.5px;border:none;cursor:pointer;">Add Folder</button>
+        <div style="padding:12px;text-align:center;border-radius:8px;background:rgba(255,255,255,0.04);font-size:11.5px;color:#d4d4d8;">
+          No Git repositories found.
+          <button id="agy-git-bar-setup-btn" type="button" style="margin-left:8px;padding:3px 9px;border-radius:6px;background:${mainTheme.primary};color:#090d16;font-weight:600;font-size:11px;border:none;cursor:pointer;">Add Folder</button>
         </div>
       ` : `
-        <div id="agy-git-grid-scroll" style="overflow-x:auto;padding-bottom:3px;">
+        <div id="agy-git-grid-scroll" style="overflow-x:auto;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,0.16) transparent;">
           <div style="display:inline-flex;gap:5px;align-items:flex-start;">
-            <div style="display:flex;flex-direction:column;gap:2.5px;padding-top:15px;font-size:9.5px;color:#71717a;user-select:none;">
-              <span style="height:10.5px;"></span>
-              <span style="height:10.5px;line-height:10.5px;">Mon</span>
-              <span style="height:10.5px;"></span>
-              <span style="height:10.5px;line-height:10.5px;">Wed</span>
-              <span style="height:10.5px;"></span>
-              <span style="height:10.5px;line-height:10.5px;">Fri</span>
-              <span style="height:10.5px;"></span>
+            <div style="display:flex;flex-direction:column;gap:2.5px;padding-top:14px;font-size:9px;color:#71717a;user-select:none;">
+              <span style="height:10px;"></span>
+              <span style="height:10px;line-height:10px;">M</span>
+              <span style="height:10px;"></span>
+              <span style="height:10px;line-height:10px;">W</span>
+              <span style="height:10px;"></span>
+              <span style="height:10px;line-height:10px;">F</span>
+              <span style="height:10px;"></span>
             </div>
             <div style="display:flex;gap:2.5px;">
               ${weeks.map((wk, wIdx) => {
@@ -4396,29 +4502,20 @@
                 }
                 return `
                   <div style="display:flex;flex-direction:column;gap:2.5px;">
-                    <div style="height:13px;font-size:9.5px;color:#a1a1aa;line-height:13px;white-space:nowrap;user-select:none;">${mLabel}</div>
+                    <div style="height:12px;font-size:9px;color:#a1a1aa;line-height:12px;white-space:nowrap;user-select:none;">${mLabel}</div>
                     ${wk.map(cell => {
                       if (!cell.inRange) {
-                        return `<div style="width:10.5px;height:10.5px;border-radius:2.5px;opacity:0;"></div>`;
+                        return `<div style="width:10px;height:10px;border-radius:2.5px;opacity:0;"></div>`;
                       }
                       const lv = levelFor(cell.cnt);
-                      const bg = lv === 0 ? 'rgba(255,255,255,0.065)' : stops[lv - 1];
-                      return `<div class="agy-git-cell" data-ymd="${cell.ymd}" style="width:10.5px;height:10.5px;border-radius:2.5px;background:${bg};cursor:pointer;transition:transform 0.1s ease;"></div>`;
+                      const bg = lv === 0 ? 'rgba(255,255,255,0.06)' : stops[lv - 1];
+                      return `<div class="agy-git-cell" data-ymd="${cell.ymd}" style="width:10px;height:10px;border-radius:2.5px;background:${bg};cursor:pointer;transition:transform 0.1s ease;"></div>`;
                     }).join('')}
                   </div>
                 `;
               }).join('')}
             </div>
           </div>
-        </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:5px;font-size:10px;color:#a1a1aa;">
-          <span>Palette: <strong style="color:#e4e4e7;">${escapeHtml(palObj.name)}</strong>${st.gitAuthorOnly ? ' · My Commits Only' : ''}</span>
-          <span style="display:inline-flex;align-items:center;gap:3px;">
-            <span>Less</span>
-            <span style="width:9px;height:9px;border-radius:2px;background:rgba(255,255,255,0.065);"></span>
-            ${stops.map(c => `<span style="width:9px;height:9px;border-radius:2px;background:${c};"></span>`).join('')}
-            <span>More</span>
-          </span>
         </div>
       `)}
     `;
@@ -4485,6 +4582,9 @@
   function injectTopBarWallpaperControls() {
     if (document.getElementById('agy-topbar-wp-controls')) {
       syncTopBarWpPlayIcon();
+      const curSt = getState();
+      const bMain = THEMES[curSt.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
+      syncTopBarGitPill(curSt, { ...bMain, primary: curSt.customPrimary || bMain.primary, secondary: curSt.customSecondary || bMain.secondary });
       return;
     }
     const toolbar = document.querySelector('[data-testid="pane-titlebar-toolbar"]')
