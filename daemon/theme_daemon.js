@@ -122,10 +122,42 @@ function readRepoCommitDates(repoPath, authorFilter) {
     });
 }
 
+function getAutoDiscoverRoots() {
+    const home = os.homedir();
+    const candidates = [
+        path.join(home, 'Projects'),
+        path.join(home, 'projects'),
+        path.join(home, 'Documents', 'Projects'),
+        path.join(home, 'Documents', 'GitHub'),
+        path.join(home, 'dev'),
+        path.join(home, 'code'),
+        path.join(home, '.gemini', 'config', 'skills')
+    ];
+    if (process.platform === 'win32') {
+        candidates.push('C:\\Projects', 'D:\\Projects', 'E:\\Projects', 'D:\\Dev', 'D:\\Code', 'D:\\Work');
+    }
+    const existing = [];
+    const seen = new Set();
+    for (const dir of candidates) {
+        try {
+            const key = process.platform === 'win32' ? dir.toLowerCase() : dir;
+            if (!seen.has(key) && fs.existsSync(dir)) {
+                seen.add(key);
+                existing.push(dir);
+            }
+        } catch (_) {}
+    }
+    return existing;
+}
+
 async function scanGitActivity(rootsInput, authorOnly = false, force = false) {
-    const cleanRoots = (Array.isArray(rootsInput) ? rootsInput : [])
+    let cleanRoots = (Array.isArray(rootsInput) ? rootsInput : [])
         .map((r) => String(r || '').trim().replace(/^"+|"+$/g, ''))
         .filter(Boolean);
+    const autoDiscovered = cleanRoots.length === 0;
+    if (autoDiscovered) {
+        cleanRoots = getAutoDiscoverRoots();
+    }
     const cacheKey = `${cleanRoots.join('|').toLowerCase()}::${Boolean(authorOnly)}`;
     const now = Date.now();
     const cached = gitActivityCache.get(cacheKey);
