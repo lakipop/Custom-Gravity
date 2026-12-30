@@ -4194,11 +4194,16 @@
     }
     const isBottom = st.gitPosition === 'bottom';
     let targetHost = null;
+    let insertBeforeEl = null;
     if (isBottom) {
-      const compToolbar = document.querySelector('.surface-composer [data-testid="input-box-bottom-toolbar"]')
-        || document.querySelector('[data-testid="input-box-bottom-toolbar"]');
-      if (compToolbar) {
-        targetHost = compToolbar.querySelector('.ml-auto') || compToolbar;
+      const compScope = document.querySelector('.surface-composer-card') || document.querySelector('.surface-composer') || document;
+      const permBtn = compScope.querySelector('[data-testid="permissions-selector-trigger"]');
+      if (permBtn && permBtn.parentElement) {
+        targetHost = permBtn.parentElement;
+        insertBeforeEl = permBtn;
+      } else {
+        const compToolbar = compScope.querySelector('[data-testid="input-box-bottom-toolbar"]');
+        if (compToolbar) targetHost = compToolbar.querySelector('.ml-auto') || compToolbar;
       }
     }
     if (!targetHost) {
@@ -4219,7 +4224,7 @@
       pill.id = 'agy-topbar-git-pill';
       pill.type = 'button';
       const baseStyle = isBottom
-        ? 'display:inline-flex;align-items:center;gap:5px;margin-right:4px;padding:3px 7px;height:24px;border-radius:7px;background:transparent;border:none;color:rgba(248,250,252,0.88);font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color 0.15s ease;'
+        ? 'display:inline-flex;align-items:center;gap:5px;margin-right:4px;padding:0 8px;height:26px;border-radius:7px;background:transparent;border:none;color:rgba(248,250,252,0.88);font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0;transition:background-color 0.15s ease;'
         : 'display:inline-flex;align-items:center;gap:5px;margin-right:6px;padding:2px 8px;height:26px;border-radius:8px;background:rgba(12,10,12,0.38);border:none;color:rgba(248,250,252,0.92);font-size:11.5px;font-weight:600;cursor:pointer;-webkit-app-region:no-drag;app-region:no-drag;transition:background-color 0.15s ease;';
       pill.style.cssText = baseStyle;
       pill.addEventListener('mouseenter', () => {
@@ -4262,7 +4267,11 @@
         }
       });
       if (isBottom) {
-        targetHost.insertBefore(pill, targetHost.firstChild);
+        if (insertBeforeEl && insertBeforeEl.parentNode === targetHost) {
+          targetHost.insertBefore(pill, insertBeforeEl);
+        } else {
+          targetHost.insertBefore(pill, targetHost.firstChild);
+        }
       } else {
         const wpCtrl = document.getElementById('agy-topbar-wp-controls');
         if (wpCtrl && wpCtrl.parentNode === targetHost) {
