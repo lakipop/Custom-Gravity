@@ -57,6 +57,123 @@ function listMultipleFoldersImages(foldersInput) {
     return { folders, files, counts };
 }
 
+const GIT_SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', 'dist', 'build', '.next', '.nuxt', 'out', 'target', 'vendor', '__pycache__', '.cache']);
+const gitActivityCache = new Map();
+let cachedGitAuthor = null;
+
+function getGlobalGitAuthor() {
+    if (cachedGitAuthor !== null) return Promise.resolve(cachedGitAuthor);
+    return new Promise((resolve) => {
+        execFile('git', ['config', '--global', 'user.email'], { windowsHide: true, timeout: 4000 }, (err, stdout) => {
+            const email = !err ? String(stdout || '').trim() : '';
+            if (email) {
+                cachedGitAuthor = email;
+                return resolve(email);
+            }
+            execFile('git', ['config', '--global', 'user.name'], { windowsHide: true, timeout: 4000 }, (err2, stdout2) => {
+                cachedGitAuthor = !err2 ? String(stdout2 || '').trim() : '';
+                resolve(cachedGitAuthor);
+            });
+        });
+    });
+}
+
+function discoverGitRepos(rootsInput) {
+    const rawList = Array.isArray(rootsInput) ? rootsInput : (rootsInput ? [rootsInput] : []);
+    const seen = new Set();
+    const repos = [];
+    const addRepo = (dir) => {
+        const key = process.platform === 'win32' ? dir.toLowerCase() : dir;
+        if (seen.has(key)) return;
+        seen.add(key);
+        repos.push({ name: path.basename(dir) || dir, path: dir });
+    };
+    const walk = (dir, depth) => {
+        if (!dir || depth > 2 || !fs.existsSync(dir)) return;
+        try {
+            if (fs.existsSync(path.join(dir, '.git'))) {
+                addRepo(dir);
+                if (depth > 0) return;
+            }
+            if (depth >= 2) return;
+            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            for (const e of entries) {
+                if (!e.isDirectory() || GIT_SKIP_DIRS.has(e.name) || e.name.startsWith('.')) continue;
+                walk(path.join(dir, e.name), depth + 1);
+            }
+        } catch (_) {}
+    };
+    for (const raw of rawList) {
+        const cleanDir = String(raw || '').trim().replace(/^"+|"+$/g, '');
+        if (cleanDir) walk(cleanDir, 0);
+    }
+    return repos;
+}
+
+function readRepoCommitDates(repoPath, authorFilter) {
+    return new Promise((resolve) => {
+        const args = ['log', '--all', '--date=short', '--format=%ad'];
+        if (authorFilter) args.push(`--author=${authorFilter}`);
+        execFile('git', args, { cwd: repoPath, windowsHide: true, timeout: 15000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+            if (err || !stdout) return resolve([]);
+            const lines = String(stdout).split(/\r?\n/).map((s) => s.trim()).filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s));
+            resolve(lines);
+        });
+    });
+}
+
+async function scanGitActivity(rootsInput, authorOnly = false, force = false) {
+    const cleanRoots = (Array.isArray(rootsInput) ? rootsInput : [])
+        .map((r) => String(r || '').trim().replace(/^"+|"+$/g, ''))
+        .filter(Boolean);
+    const cacheKey = `${cleanRoots.join('|').toLowerCase()}::${Boolean(authorOnly)}`;
+    const now = Date.now();
+    const cached = gitActivityCache.get(cacheKey);
+    if (!force && cached && (now - cached.generatedAt) < 5 * 60 * 1000) {
+        return cached;
+    }
+
+    const repos = discoverGitRepos(cleanRoots);
+    const authorFilter = authorOnly ? await getGlobalGitAuthor() : '';
+    const days = {};
+    const repoTotals = {};
+    const yearSet = new Set();
+    let totalCommits = 0;
+
+    const BATCH = 6;
+    for (let i = 0; i < repos.length; i += BATCH) {
+        const slice = repos.slice(i, i + BATCH);
+        const results = await Promise.all(slice.map((r) => readRepoCommitDates(r.path, authorFilter)));
+        for (let j = 0; j < slice.length; j++) {
+            const repoName = slice[j].name;
+            const dates = results[j];
+            if (!dates.length) continue;
+            repoTotals[repoName] = (repoTotals[repoName] || 0) + dates.length;
+            totalCommits += dates.length;
+            for (const d of dates) {
+                yearSet.add(parseInt(d.slice(0, 4), 10));
+                if (!days[d]) days[d] = { total: 0, repos: {} };
+                days[d].total += 1;
+                days[d].repos[repoName] = (days[d].repos[repoName] || 0) + 1;
+            }
+        }
+    }
+
+    const years = Array.from(yearSet).filter(Number.isFinite).sort((a, b) => b - a);
+    const payload = {
+        generatedAt: now,
+        roots: cleanRoots,
+        repoCount: repos.length,
+        totalCommits,
+        years,
+        days,
+        repoTotals,
+        authorFilter: authorOnly ? authorFilter : ''
+    };
+    gitActivityCache.set(cacheKey, payload);
+    return payload;
+}
+
 function readImageAsDataUri(filePath) {
     try {
         if (!filePath || !fs.existsSync(filePath)) return '';
@@ -354,6 +471,10 @@ function createSession(target) {
                 } else if (req.action === 'listFolders') {
                     const res = listMultipleFoldersImages(req.folders || []);
                     log(`ThemeAction: listFolders -> ${res.folders.length} folder(s), ${res.files.length} images`);
+                    await reply(res);
+                } else if (req.action === 'scanGitActivity') {
+                    const res = await scanGitActivity(req.roots || [], Boolean(req.authorOnly), Boolean(req.force));
+                    log(`ThemeAction: scanGitActivity -> ${res.repoCount} repo(s), ${res.totalCommits} commits`);
                     await reply(res);
                 } else if (req.action === 'readImage') {
                     const dataUrl = readImageAsDataUri(req.filePath || '');
