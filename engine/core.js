@@ -4295,7 +4295,7 @@
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const palObj = GIT_HEATMAP_PALETTES.find(p => p.id === st.gitPalette) || GIT_HEATMAP_PALETTES[2];
 
-    bar.style.cssText = `position:fixed;top:40px;left:50%;transform:translateX(-50%);width:min(94vw, 940px);z-index:9998;border-radius:12px;background:rgb(${ovStr});border:1px solid ${mainTheme.borderColor || 'rgba(255,255,255,0.16)'};color:#f4f4f5;padding:12px 16px 10px 16px;font-family:system-ui,-apple-system,sans-serif;-webkit-app-region:no-drag;app-region:no-drag;`;
+    bar.style.cssText = `position:fixed;top:40px;left:50%;transform:translateX(-50%);box-sizing:border-box;width:min(calc(100vw - 24px), 940px);max-width:calc(100vw - 24px);z-index:9998;border-radius:12px;background:rgb(${ovStr});border:1px solid ${mainTheme.borderColor || 'rgba(255,255,255,0.16)'};color:#f4f4f5;padding:12px 14px 10px 14px;font-family:system-ui,-apple-system,sans-serif;-webkit-app-region:no-drag;app-region:no-drag;`;
 
     const hasRoots = (st.gitRoots || []).length > 0;
     const yearOpts = [
@@ -4408,7 +4408,7 @@
     }
     const openGitTab = () => {
       window.__AGY_MODAL_TAB__ = 'git';
-      openThemeModal();
+      openCustomThemeModal();
     };
     const setBtn = bar.querySelector('#agy-git-bar-settings');
     if (setBtn) setBtn.addEventListener('click', openGitTab);
