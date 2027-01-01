@@ -2,6 +2,7 @@ dist/
 daemon.log
 daemon.pid
 theme_config.json
+git_cache.json
 silent-start.vbs
 node_modules/
 .DS_Store

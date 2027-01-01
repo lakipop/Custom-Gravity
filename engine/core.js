@@ -74,7 +74,7 @@
         delete window.__AGY_DAEMON_CBS__[reqId];
         resolve({ _error: 'CALL_FAILED' });
       }
-      const timeoutMs = action === 'pickFolder' ? 125000 : (action === 'scanGitActivity' ? 60000 : 6000);
+      const timeoutMs = action === 'pickFolder' ? 125000 : (action === 'scanGitActivity' ? 120000 : 6000);
       setTimeout(() => {
         if (window.__AGY_DAEMON_CBS__[reqId]) {
           delete window.__AGY_DAEMON_CBS__[reqId];

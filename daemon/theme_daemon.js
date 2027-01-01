@@ -58,8 +58,50 @@ function listMultipleFoldersImages(foldersInput) {
 }
 
 const GIT_SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', 'dist', 'build', '.next', '.nuxt', 'out', 'target', 'vendor', '__pycache__', '.cache']);
+const GIT_CACHE_FILE = path.join(path.resolve(__dirname, '..'), 'git_cache.json');
 const repoLogCache = new Map();
 let cachedGitAuthor = null;
+let gitCacheSaveTimer = null;
+
+function loadDiskGitCache() {
+    try {
+        if (!fs.existsSync(GIT_CACHE_FILE)) return;
+        const parsed = JSON.parse(fs.readFileSync(GIT_CACHE_FILE, 'utf8'));
+        if (parsed && parsed.repos && typeof parsed.repos === 'object') {
+            for (const [k, v] of Object.entries(parsed.repos)) {
+                if (v && Array.isArray(v.dates)) repoLogCache.set(k, v);
+            }
+        }
+        if (parsed && parsed.gh && parsed.gh.years && Array.isArray(parsed.gh.years)) {
+            ghYearsListCache = { ts: parsed.gh.ts || 0, login: parsed.gh.login || '', years: parsed.gh.years };
+            if (parsed.gh.yearData && typeof parsed.gh.yearData === 'object') {
+                for (const [yStr, entry] of Object.entries(parsed.gh.yearData)) {
+                    const y = parseInt(yStr, 10);
+                    if (Number.isFinite(y) && entry && entry.dayCounts) ghYearCache.set(y, entry);
+                }
+            }
+        }
+    } catch (_) {}
+}
+
+function scheduleSaveDiskGitCache() {
+    if (gitCacheSaveTimer) clearTimeout(gitCacheSaveTimer);
+    gitCacheSaveTimer = setTimeout(() => {
+        try {
+            const reposObj = {};
+            for (const [k, v] of repoLogCache.entries()) reposObj[k] = v;
+            const yearData = {};
+            for (const [y, v] of ghYearCache.entries()) yearData[String(y)] = v;
+            const out = {
+                v: 1,
+                savedAt: Date.now(),
+                repos: reposObj,
+                gh: { ts: ghYearsListCache.ts, login: ghYearsListCache.login, years: ghYearsListCache.years, yearData }
+            };
+            fs.writeFileSync(GIT_CACHE_FILE, JSON.stringify(out), 'utf8');
+        } catch (_) {}
+    }, 500);
+}
 
 function getGlobalGitAuthor() {
     if (cachedGitAuthor !== null) return Promise.resolve(cachedGitAuthor);
@@ -180,6 +222,7 @@ async function readRepoCommitDatesCached(repoPath, authorFilter, force = false) 
     }
     if (res.ok) {
         repoLogCache.set(key, { fp, dates: res.dates });
+        scheduleSaveDiskGitCache();
         return { dates: res.dates, fromCache: false };
     }
     // On repeated timeout, keep previous cached dates rather than silently dropping the repo to 0
@@ -262,16 +305,18 @@ async function fetchGitHubCalendar(force = false) {
     });
 
     if (yearsToFetch.length > 0) {
-        const BATCH = 3;
-        for (let i = 0; i < yearsToFetch.length; i += BATCH) {
-            const slice = yearsToFetch.slice(i, i + BATCH);
-            await Promise.all(slice.map(async (y) => {
-                const from = `${y}-01-01T00:00:00Z`;
-                const to = `${y}-12-31T23:59:59Z`;
-                const q = `query { viewer { contributionsCollection(from: "${from}", to: "${to}") { contributionCalendar { weeks { contributionDays { date contributionCount } } } } } }`;
-                const data = await runGhGraphql(q);
-                const weeks = data?.viewer?.contributionsCollection?.contributionCalendar?.weeks;
-                if (!Array.isArray(weeks)) return;
+        // Fetch ALL needed years in ONE single aliased GraphQL request (~2-3s total instead of N serial calls)
+        const blocks = yearsToFetch.map((y) => {
+            const from = `${y}-01-01T00:00:00Z`;
+            const to = `${y}-12-31T23:59:59Z`;
+            return `y${y}: contributionsCollection(from: "${from}", to: "${to}") { contributionCalendar { weeks { contributionDays { date contributionCount } } } }`;
+        }).join(' ');
+        const data = await runGhGraphql(`query { viewer { ${blocks} } }`);
+        const viewer = data && data.viewer;
+        if (viewer) {
+            for (const y of yearsToFetch) {
+                const weeks = viewer[`y${y}`]?.contributionCalendar?.weeks;
+                if (!Array.isArray(weeks)) continue;
                 const dayCounts = {};
                 for (const wk of weeks) {
                     if (!wk || !Array.isArray(wk.contributionDays)) continue;
@@ -282,7 +327,8 @@ async function fetchGitHubCalendar(force = false) {
                     }
                 }
                 ghYearCache.set(y, { ts: Date.now(), dayCounts });
-            }));
+            }
+            scheduleSaveDiskGitCache();
         }
     }
     return buildGhCalendarAggregate();
@@ -926,6 +972,7 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('exit', removePidLock);
 
 log(`Theme daemon started (PID ${process.pid}, platform=${process.platform}, portFile=${resolvePortFile()}).`);
+loadDiskGitCache();
 watchPayload();
 startGitLiveWatcher();
 scanPages();
