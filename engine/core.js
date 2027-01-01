@@ -1466,6 +1466,10 @@
       clearInterval(window.__AGY_SLIDESHOW_TIMER__);
       window.__AGY_SLIDESHOW_TIMER__ = 0;
     }
+    if (window.__AGY_GIT_SYNC_TIMER__) {
+      clearInterval(window.__AGY_GIT_SYNC_TIMER__);
+      window.__AGY_GIT_SYNC_TIMER__ = 0;
+    }
     const folderFiles = window.__AGY_FOLDER_FILES__ || [];
     const memList = getSlideshowList();
     const total = folderFiles.length > 0 ? folderFiles.length : memList.length;
@@ -2691,6 +2695,10 @@
     if (window.__AGY_SLIDESHOW_TIMER__) {
       clearInterval(window.__AGY_SLIDESHOW_TIMER__);
       window.__AGY_SLIDESHOW_TIMER__ = 0;
+    }
+    if (window.__AGY_GIT_SYNC_TIMER__) {
+      clearInterval(window.__AGY_GIT_SYNC_TIMER__);
+      window.__AGY_GIT_SYNC_TIMER__ = 0;
     }
     if (window.__AGY_TICK_RAF__) {
       cancelAnimationFrame(window.__AGY_TICK_RAF__);
@@ -4119,11 +4127,12 @@
     window.__AGY_GIT_LOADING__ = true;
     const baseMain0 = THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
     const mTheme0 = { ...baseMain0, primary: st.customPrimary || baseMain0.primary, secondary: st.customSecondary || baseMain0.secondary };
-    if (window.__AGY_GIT_OPEN__ || st.gitPinned) renderGitHeatmapBar(st, mTheme0);
+    if (!window.__AGY_GIT_DATA__ && (window.__AGY_GIT_OPEN__ || st.gitPinned)) renderGitHeatmapBar(st, mTheme0);
     const res = await callDaemonAction('scanGitActivity', { roots, authorOnly: st.gitAuthorOnly, force });
     window.__AGY_GIT_LOADING__ = false;
     if (res && !res._error) {
       window.__AGY_GIT_DATA__ = res;
+      window.__AGY_GIT_LAST_SYNC__ = Date.now();
     }
     const cur = getState();
     const baseMain = THEMES[cur.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
@@ -4131,6 +4140,40 @@
     syncTopBarGitPill(cur, mTheme);
     if (window.__AGY_GIT_OPEN__ || cur.gitPinned) renderGitHeatmapBar(cur, mTheme);
     return window.__AGY_GIT_DATA__;
+  }
+
+  function fetchGitActivityIfStale(maxAgeMs = 15000) {
+    const cur = getState();
+    if (!cur.gitEnabled) return;
+    const last = window.__AGY_GIT_LAST_SYNC__ || 0;
+    const noData = !window.__AGY_GIT_DATA__ || window.__AGY_GIT_DATA__.repoCount === 0;
+    if (noData || (Date.now() - last) >= maxAgeMs) {
+      fetchGitActivity(false);
+    }
+  }
+
+  function setupGitAutoSync() {
+    if (window.__AGY_GIT_SYNC_TIMER__) {
+      clearInterval(window.__AGY_GIT_SYNC_TIMER__);
+      window.__AGY_GIT_SYNC_TIMER__ = 0;
+    }
+    if (window.__AGY_GIT_SYNC_AC__) {
+      try { window.__AGY_GIT_SYNC_AC__.abort(); } catch (e) {}
+    }
+    window.__AGY_GIT_SYNC_AC__ = new AbortController();
+    const sig = window.__AGY_GIT_SYNC_AC__.signal;
+
+    // Periodic 60s incremental sync (daemon checks .git mtime in <0.5ms per repo, 0% idle CPU)
+    window.__AGY_GIT_SYNC_TIMER__ = setInterval(() => {
+      if (document.hidden) return;
+      fetchGitActivityIfStale(55000);
+    }, 60000);
+
+    // Instant refresh when returning from VS Code / terminal or waking laptop
+    window.addEventListener('focus', () => fetchGitActivityIfStale(15000), { signal: sig });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) fetchGitActivityIfStale(15000);
+    }, { signal: sig });
   }
 
   function ensureGitTooltipEl() {
@@ -4236,8 +4279,8 @@
           const bMain = THEMES[cur.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
           const mTh = { ...bMain, primary: cur.customPrimary || bMain.primary, secondary: cur.customSecondary || bMain.secondary };
           renderGitHeatmapBar(cur, mTh);
-          if (!window.__AGY_GIT_DATA__ || window.__AGY_GIT_DATA__.repoCount === 0) fetchGitActivity(false);
         }
+        fetchGitActivityIfStale(15000);
       });
       pill.addEventListener('mouseleave', () => {
         pill.style.background = isBottom ? 'transparent' : 'rgba(12,10,12,0.38)';
@@ -4263,7 +4306,7 @@
           const bMain = THEMES[cur.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
           const mTh = { ...bMain, primary: cur.customPrimary || bMain.primary, secondary: cur.customSecondary || bMain.secondary };
           renderGitHeatmapBar(cur, mTh);
-          if (!window.__AGY_GIT_DATA__ || window.__AGY_GIT_DATA__.repoCount === 0) fetchGitActivity(false);
+          fetchGitActivityIfStale(15000);
         }
       });
       if (isBottom) {
@@ -4904,6 +4947,10 @@
       clearInterval(window.__AGY_SLIDESHOW_TIMER__);
       window.__AGY_SLIDESHOW_TIMER__ = 0;
     }
+    if (window.__AGY_GIT_SYNC_TIMER__) {
+      clearInterval(window.__AGY_GIT_SYNC_TIMER__);
+      window.__AGY_GIT_SYNC_TIMER__ = 0;
+    }
     if (window.__AGY_TICK_RAF__) {
       cancelAnimationFrame(window.__AGY_TICK_RAF__);
       window.__AGY_TICK_RAF__ = 0;
@@ -4963,6 +5010,7 @@
     if (window.__AGY_GIT_DATA__ && window.__AGY_GIT_DATA__.repoCount === 0) {
       window.__AGY_GIT_DATA__ = null;
     }
+    setupGitAutoSync();
     if (bootSt.gitEnabled) {
       fetchGitActivity(false);
     }

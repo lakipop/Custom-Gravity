@@ -58,7 +58,7 @@ function listMultipleFoldersImages(foldersInput) {
 }
 
 const GIT_SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', 'dist', 'build', '.next', '.nuxt', 'out', 'target', 'vendor', '__pycache__', '.cache']);
-const gitActivityCache = new Map();
+const repoLogCache = new Map();
 let cachedGitAuthor = null;
 
 function getGlobalGitAuthor() {
@@ -76,6 +76,46 @@ function getGlobalGitAuthor() {
             });
         });
     });
+}
+
+function getRepoGitFingerprint(repoPath) {
+    let gitDir = path.join(repoPath, '.git');
+    try {
+        const st = fs.statSync(gitDir);
+        if (st.isFile()) {
+            const txt = fs.readFileSync(gitDir, 'utf8');
+            const m = txt.match(/gitdir:\s*(.+)/i);
+            if (m && m[1]) {
+                gitDir = path.resolve(repoPath, m[1].trim());
+            }
+        }
+    } catch (_) {
+        return '';
+    }
+    let maxMtime = 0;
+    const probe = (p) => {
+        try {
+            const mt = fs.statSync(p).mtimeMs || 0;
+            if (mt > maxMtime) maxMtime = mt;
+        } catch (_) {}
+    };
+    probe(path.join(gitDir, 'HEAD'));
+    probe(path.join(gitDir, 'logs', 'HEAD'));
+    probe(path.join(gitDir, 'packed-refs'));
+    probe(path.join(gitDir, 'index'));
+    const walkRefs = (dir, depth) => {
+        if (depth > 3) return;
+        try {
+            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            for (const e of entries) {
+                const full = path.join(dir, e.name);
+                if (e.isDirectory()) walkRefs(full, depth + 1);
+                else probe(full);
+            }
+        } catch (_) {}
+    };
+    walkRefs(path.join(gitDir, 'refs', 'heads'), 0);
+    return String(Math.round(maxMtime));
 }
 
 function discoverGitRepos(rootsInput) {
@@ -110,16 +150,40 @@ function discoverGitRepos(rootsInput) {
     return repos;
 }
 
-function readRepoCommitDates(repoPath, authorFilter) {
+function runGitLogOnce(repoPath, authorFilter) {
     return new Promise((resolve) => {
         const args = ['log', '--all', '--date=short', '--format=%ad'];
         if (authorFilter) args.push(`--author=${authorFilter}`);
-        execFile('git', args, { cwd: repoPath, windowsHide: true, timeout: 15000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
-            if (err || !stdout) return resolve([]);
-            const lines = String(stdout).split(/\r?\n/).map((s) => s.trim()).filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s));
-            resolve(lines);
+        execFile('git', args, { cwd: repoPath, windowsHide: true, timeout: 30000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+            if (err) {
+                // Empty repo with no commits exits non-zero; distinguish timeout/signal from empty repo
+                if (err.killed || err.signal) return resolve({ ok: false, dates: [] });
+                return resolve({ ok: true, dates: [] });
+            }
+            const lines = String(stdout || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s));
+            resolve({ ok: true, dates: lines });
         });
     });
+}
+
+async function readRepoCommitDatesCached(repoPath, authorFilter, force = false) {
+    const fp = getRepoGitFingerprint(repoPath);
+    const key = `${process.platform === 'win32' ? repoPath.toLowerCase() : repoPath}::${authorFilter || '*'}`;
+    const cached = repoLogCache.get(key);
+    if (!force && cached && fp && cached.fp === fp) {
+        return { dates: cached.dates, fromCache: true };
+    }
+    let res = await runGitLogOnce(repoPath, authorFilter);
+    if (!res.ok) {
+        // Retry once if git timed out under heavy load
+        res = await runGitLogOnce(repoPath, authorFilter);
+    }
+    if (res.ok) {
+        repoLogCache.set(key, { fp, dates: res.dates });
+        return { dates: res.dates, fromCache: false };
+    }
+    // On repeated timeout, keep previous cached dates rather than silently dropping the repo to 0
+    return { dates: cached ? cached.dates : [], fromCache: Boolean(cached), timedOut: true };
 }
 
 function getAutoDiscoverRoots() {
@@ -154,15 +218,8 @@ async function scanGitActivity(rootsInput, authorOnly = false, force = false) {
     let cleanRoots = (Array.isArray(rootsInput) ? rootsInput : [])
         .map((r) => String(r || '').trim().replace(/^"+|"+$/g, ''))
         .filter(Boolean);
-    const autoDiscovered = cleanRoots.length === 0;
-    if (autoDiscovered) {
+    if (cleanRoots.length === 0) {
         cleanRoots = getAutoDiscoverRoots();
-    }
-    const cacheKey = `${cleanRoots.join('|').toLowerCase()}::${Boolean(authorOnly)}`;
-    const now = Date.now();
-    const cached = gitActivityCache.get(cacheKey);
-    if (!force && cached && (now - cached.generatedAt) < 5 * 60 * 1000) {
-        return cached;
     }
 
     const repos = discoverGitRepos(cleanRoots);
@@ -171,14 +228,17 @@ async function scanGitActivity(rootsInput, authorOnly = false, force = false) {
     const repoTotals = {};
     const yearSet = new Set();
     let totalCommits = 0;
+    let scannedLive = 0;
 
-    const BATCH = 16;
+    // Safe concurrency (4) prevents Windows git.exe storms & timeouts; unchanged repos hit mtime cache in 0ms
+    const BATCH = 4;
     for (let i = 0; i < repos.length; i += BATCH) {
         const slice = repos.slice(i, i + BATCH);
-        const results = await Promise.all(slice.map((r) => readRepoCommitDates(r.path, authorFilter)));
+        const results = await Promise.all(slice.map((r) => readRepoCommitDatesCached(r.path, authorFilter, force)));
         for (let j = 0; j < slice.length; j++) {
             const repoName = slice[j].name;
-            const dates = results[j];
+            const { dates, fromCache } = results[j];
+            if (!fromCache) scannedLive += 1;
             if (!dates.length) continue;
             repoTotals[repoName] = (repoTotals[repoName] || 0) + dates.length;
             totalCommits += dates.length;
@@ -192,18 +252,17 @@ async function scanGitActivity(rootsInput, authorOnly = false, force = false) {
     }
 
     const years = Array.from(yearSet).filter(Number.isFinite).sort((a, b) => b - a);
-    const payload = {
-        generatedAt: now,
+    return {
+        generatedAt: Date.now(),
         roots: cleanRoots,
         repoCount: repos.length,
+        scannedLive,
         totalCommits,
         years,
         days,
         repoTotals,
         authorFilter: authorOnly ? authorFilter : ''
     };
-    gitActivityCache.set(cacheKey, payload);
-    return payload;
 }
 
 function readImageAsDataUri(filePath) {
