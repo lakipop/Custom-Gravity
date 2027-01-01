@@ -4123,8 +4123,10 @@
   async function fetchGitActivity(force = false) {
     const st = getState();
     const roots = st.gitRoots || [];
-    if (window.__AGY_GIT_LOADING__ && !force) return window.__AGY_GIT_DATA__;
+    const loadAge = Date.now() - (window.__AGY_GIT_LOADING_AT__ || 0);
+    if (window.__AGY_GIT_LOADING__ && !force && loadAge < 35000) return window.__AGY_GIT_DATA__;
     window.__AGY_GIT_LOADING__ = true;
+    window.__AGY_GIT_LOADING_AT__ = Date.now();
     const baseMain0 = THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
     const mTheme0 = { ...baseMain0, primary: st.customPrimary || baseMain0.primary, secondary: st.customSecondary || baseMain0.secondary };
     if (!window.__AGY_GIT_DATA__ && (window.__AGY_GIT_OPEN__ || st.gitPinned)) renderGitHeatmapBar(st, mTheme0);
@@ -5005,6 +5007,8 @@
     window.__AGY_HOLE_EL__ = null;
     window.__AGY_SIDE_EL__ = null;
     window.__AGY_SIDEBAR_PANE_EL__ = null;
+    window.__AGY_GIT_LOADING__ = false;
+    window.__AGY_GIT_LOADING_AT__ = 0;
     applyTheme();
     const bootSt = getState();
     if (window.__AGY_GIT_DATA__ && window.__AGY_GIT_DATA__.repoCount === 0) {
