@@ -129,13 +129,13 @@ function discoverGitRepos(rootsInput) {
         repos.push({ name: path.basename(dir) || dir, path: dir });
     };
     const walk = (dir, depth) => {
-        if (!dir || depth > 1 || !fs.existsSync(dir)) return;
+        if (!dir || depth > 2 || !fs.existsSync(dir)) return;
         try {
             if (fs.existsSync(path.join(dir, '.git'))) {
                 addRepo(dir);
                 return;
             }
-            if (depth >= 1) return;
+            if (depth >= 2) return;
             const entries = fs.readdirSync(dir, { withFileTypes: true });
             for (const e of entries) {
                 if (!e.isDirectory() || GIT_SKIP_DIRS.has(e.name) || e.name.startsWith('.')) continue;
@@ -214,44 +214,182 @@ function getAutoDiscoverRoots() {
     return existing;
 }
 
-async function scanGitActivity(rootsInput, authorOnly = false, force = false) {
+const ghYearCache = new Map();
+let ghYearsListCache = { ts: 0, login: '', years: null };
+let lastGitScanParams = null;
+let lastGitRepoFingerprints = new Map();
+let lastGitDayKey = '';
+let gitWatchTimer = null;
+let gitWatchBusy = false;
+
+function runGhGraphql(query) {
+    return new Promise((resolve) => {
+        execFile('gh', ['api', 'graphql', '-f', `query=${query}`], { windowsHide: true, timeout: 15000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+            if (err || !stdout) return resolve(null);
+            try {
+                const parsed = JSON.parse(String(stdout));
+                resolve(parsed && parsed.data ? parsed.data : null);
+            } catch (_) {
+                resolve(null);
+            }
+        });
+    });
+}
+
+async function fetchGitHubCalendar(force = false) {
+    const now = Date.now();
+    const curYear = new Date().getFullYear();
+    // Refresh years list at most once every 30 min (or on force)
+    if (force || !ghYearsListCache.years || (now - ghYearsListCache.ts) > 30 * 60 * 1000) {
+        const meta = await runGhGraphql('query { viewer { login contributionsCollection { contributionYears } } }');
+        const v = meta && meta.viewer;
+        const years = v && v.contributionsCollection && Array.isArray(v.contributionsCollection.contributionYears)
+            ? v.contributionsCollection.contributionYears.filter(Number.isFinite)
+            : null;
+        if (!years || years.length === 0) {
+            return ghYearsListCache.years ? buildGhCalendarAggregate() : null;
+        }
+        ghYearsListCache = { ts: now, login: v.login || '', years };
+    }
+
+    const yearsToFetch = ghYearsListCache.years.filter((y) => {
+        const cached = ghYearCache.get(y);
+        if (!cached) return true;
+        // Completed past years never change — cache forever for daemon lifetime unless forced
+        if (y < curYear && !force) return false;
+        // Current year refreshes every 15 min (or on force)
+        return force || (now - cached.ts) > 15 * 60 * 1000;
+    });
+
+    if (yearsToFetch.length > 0) {
+        const BATCH = 3;
+        for (let i = 0; i < yearsToFetch.length; i += BATCH) {
+            const slice = yearsToFetch.slice(i, i + BATCH);
+            await Promise.all(slice.map(async (y) => {
+                const from = `${y}-01-01T00:00:00Z`;
+                const to = `${y}-12-31T23:59:59Z`;
+                const q = `query { viewer { contributionsCollection(from: "${from}", to: "${to}") { contributionCalendar { weeks { contributionDays { date contributionCount } } } } } }`;
+                const data = await runGhGraphql(q);
+                const weeks = data?.viewer?.contributionsCollection?.contributionCalendar?.weeks;
+                if (!Array.isArray(weeks)) return;
+                const dayCounts = {};
+                for (const wk of weeks) {
+                    if (!wk || !Array.isArray(wk.contributionDays)) continue;
+                    for (const d of wk.contributionDays) {
+                        if (d && d.date && d.contributionCount > 0) {
+                            dayCounts[d.date] = d.contributionCount;
+                        }
+                    }
+                }
+                ghYearCache.set(y, { ts: Date.now(), dayCounts });
+            }));
+        }
+    }
+    return buildGhCalendarAggregate();
+}
+
+function buildGhCalendarAggregate() {
+    const days = {};
+    let total = 0;
+    for (const entry of ghYearCache.values()) {
+        for (const [ymd, cnt] of Object.entries(entry.dayCounts)) {
+            if (cnt > 0) {
+                days[ymd] = Math.max(days[ymd] || 0, cnt);
+            }
+        }
+    }
+    for (const cnt of Object.values(days)) total += cnt;
+    return { login: ghYearsListCache.login || '', days, total };
+}
+
+async function scanGitActivity(rootsInput, authorOnly = false, force = false, source = 'hybrid') {
     let cleanRoots = (Array.isArray(rootsInput) ? rootsInput : [])
         .map((r) => String(r || '').trim().replace(/^"+|"+$/g, ''))
         .filter(Boolean);
     if (cleanRoots.length === 0) {
         cleanRoots = getAutoDiscoverRoots();
     }
+    const mode = (source === 'github' || source === 'local') ? source : 'hybrid';
+    lastGitScanParams = { roots: cleanRoots, authorOnly: Boolean(authorOnly), source: mode };
 
-    const repos = discoverGitRepos(cleanRoots);
-    const authorFilter = authorOnly ? await getGlobalGitAuthor() : '';
-    const days = {};
+    const needLocal = mode === 'hybrid' || mode === 'local';
+    const needGh = mode === 'hybrid' || mode === 'github';
+
+    const repos = needLocal ? discoverGitRepos(cleanRoots) : [];
+    const authorFilter = (needLocal && authorOnly) ? await getGlobalGitAuthor() : '';
+
+    // Run GitHub fetch (if needed) in parallel with local incremental mtime scan
+    const ghPromise = needGh ? fetchGitHubCalendar(force) : Promise.resolve(null);
+
+    const localDays = {};
     const repoTotals = {};
+    let scannedLive = 0;
+    const nextFingerprints = new Map();
+
+    if (needLocal && repos.length > 0) {
+        const BATCH = 4;
+        for (let i = 0; i < repos.length; i += BATCH) {
+            const slice = repos.slice(i, i + BATCH);
+            const results = await Promise.all(slice.map((r) => {
+                const fp = getRepoGitFingerprint(r.path);
+                nextFingerprints.set(r.path, fp);
+                return readRepoCommitDatesCached(r.path, authorFilter, force);
+            }));
+            for (let j = 0; j < slice.length; j++) {
+                const repoName = slice[j].name;
+                const { dates, fromCache } = results[j];
+                if (!fromCache) scannedLive += 1;
+                if (!dates.length) continue;
+                repoTotals[repoName] = (repoTotals[repoName] || 0) + dates.length;
+                for (const d of dates) {
+                    if (!localDays[d]) localDays[d] = { total: 0, repos: {} };
+                    localDays[d].total += 1;
+                    localDays[d].repos[repoName] = (localDays[d].repos[repoName] || 0) + 1;
+                }
+            }
+        }
+        lastGitRepoFingerprints = nextFingerprints;
+    }
+
+    const ghData = await ghPromise;
+    const ghActive = Boolean(ghData && ghData.total > 0);
+    const days = {};
     const yearSet = new Set();
     let totalCommits = 0;
-    let scannedLive = 0;
 
-    // Safe concurrency (4) prevents Windows git.exe storms & timeouts; unchanged repos hit mtime cache in 0ms
-    const BATCH = 4;
-    for (let i = 0; i < repos.length; i += BATCH) {
-        const slice = repos.slice(i, i + BATCH);
-        const results = await Promise.all(slice.map((r) => readRepoCommitDatesCached(r.path, authorFilter, force)));
-        for (let j = 0; j < slice.length; j++) {
-            const repoName = slice[j].name;
-            const { dates, fromCache } = results[j];
-            if (!fromCache) scannedLive += 1;
-            if (!dates.length) continue;
-            repoTotals[repoName] = (repoTotals[repoName] || 0) + dates.length;
-            totalCommits += dates.length;
-            for (const d of dates) {
-                yearSet.add(parseInt(d.slice(0, 4), 10));
-                if (!days[d]) days[d] = { total: 0, repos: {} };
-                days[d].total += 1;
-                days[d].repos[repoName] = (days[d].repos[repoName] || 0) + 1;
+    if (mode === 'github' && ghActive) {
+        for (const [d, cnt] of Object.entries(ghData.days)) {
+            yearSet.add(parseInt(d.slice(0, 4), 10));
+            days[d] = { total: cnt, repos: { [`GitHub (@${ghData.login || 'account'})`]: cnt } };
+            totalCommits += cnt;
+        }
+    } else if (mode === 'hybrid' && ghActive) {
+        const allDates = new Set([...Object.keys(ghData.days), ...Object.keys(localDays)]);
+        for (const d of allDates) {
+            yearSet.add(parseInt(d.slice(0, 4), 10));
+            const ghCnt = ghData.days[d] || 0;
+            const loc = localDays[d];
+            const locCnt = loc ? loc.total : 0;
+            const finalCnt = Math.max(ghCnt, locCnt);
+            if (finalCnt <= 0) continue;
+            const reposMap = loc ? { ...loc.repos } : {};
+            if (ghCnt > locCnt) {
+                reposMap['GitHub (other / PRs)'] = ghCnt - locCnt;
             }
+            days[d] = { total: finalCnt, repos: reposMap };
+            totalCommits += finalCnt;
+        }
+    } else {
+        for (const [d, info] of Object.entries(localDays)) {
+            yearSet.add(parseInt(d.slice(0, 4), 10));
+            days[d] = info;
+            totalCommits += info.total;
         }
     }
 
     const years = Array.from(yearSet).filter(Number.isFinite).sort((a, b) => b - a);
+    const nowDt = new Date();
+    lastGitDayKey = `${nowDt.getFullYear()}-${nowDt.getMonth() + 1}-${nowDt.getDate()}`;
     return {
         generatedAt: Date.now(),
         roots: cleanRoots,
@@ -261,8 +399,49 @@ async function scanGitActivity(rootsInput, authorOnly = false, force = false) {
         years,
         days,
         repoTotals,
+        sourceUsed: ghActive ? (mode === 'github' ? 'github' : 'hybrid') : 'local',
+        ghLogin: ghActive ? ghData.login : '',
         authorFilter: authorOnly ? authorFilter : ''
     };
+}
+
+function startGitLiveWatcher() {
+    if (gitWatchTimer) clearInterval(gitWatchTimer);
+    // Lightweight 8s .git mtime watcher (~3ms total across 80 repos, 0% CPU): pushes live updates on any commit
+    gitWatchTimer = setInterval(async () => {
+        if (gitWatchBusy || !lastGitScanParams || sessions.size === 0) return;
+        const pageSessions = Array.from(sessions.values()).filter((s) => s.target && s.target.type === 'page' && s.ws && s.ws.readyState === 1);
+        if (pageSessions.length === 0) return;
+
+        const nowDt = new Date();
+        const curDayKey = `${nowDt.getFullYear()}-${nowDt.getMonth() + 1}-${nowDt.getDate()}`;
+        let changed = curDayKey !== lastGitDayKey;
+        if (!changed && lastGitRepoFingerprints.size > 0) {
+            for (const [repoPath, prevFp] of lastGitRepoFingerprints.entries()) {
+                const curFp = getRepoGitFingerprint(repoPath);
+                if (curFp && curFp !== prevFp) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (!changed) return;
+
+        gitWatchBusy = true;
+        try {
+            const p = lastGitScanParams;
+            const res = await scanGitActivity(p.roots, p.authorOnly, false, p.source);
+            log(`GitLivePush: ${res.repoCount} repo(s), ${res.totalCommits} commits (${res.scannedLive} updated, source=${res.sourceUsed})`);
+            const expr = `window.__AGY_ON_GIT_PUSH__ && window.__AGY_ON_GIT_PUSH__(${JSON.stringify(res)})`;
+            for (const s of pageSessions) {
+                if (s.evalExpr) s.evalExpr(expr);
+            }
+        } catch (err) {
+            log(`GitLivePush error: ${err.message}`);
+        } finally {
+            gitWatchBusy = false;
+        }
+    }, 8000);
 }
 
 function readImageAsDataUri(filePath) {
@@ -515,6 +694,10 @@ function createSession(target) {
         } catch (_) {}
     }
 
+    session.evalExpr = (expression) => {
+        send('Runtime.evaluate', { expression, awaitPromise: false }).catch(() => {});
+    };
+
     session.reinject = async () => {
         const src = buildInjectedSource();
         if (!src) return;
@@ -564,8 +747,8 @@ function createSession(target) {
                     log(`ThemeAction: listFolders -> ${res.folders.length} folder(s), ${res.files.length} images`);
                     await reply(res);
                 } else if (req.action === 'scanGitActivity') {
-                    const res = await scanGitActivity(req.roots || [], Boolean(req.authorOnly), Boolean(req.force));
-                    log(`ThemeAction: scanGitActivity -> ${res.repoCount} repo(s), ${res.totalCommits} commits`);
+                    const res = await scanGitActivity(req.roots || [], Boolean(req.authorOnly), Boolean(req.force), req.source || 'hybrid');
+                    log(`ThemeAction: scanGitActivity -> ${res.repoCount} repo(s), ${res.totalCommits} commits (source=${res.sourceUsed})`);
                     await reply(res);
                 } else if (req.action === 'readImage') {
                     const dataUrl = readImageAsDataUri(req.filePath || '');
@@ -726,6 +909,7 @@ function watchPayload() {
 function shutdown(signal) {
     log(`Shutting down on ${signal}.`);
     if (scanTimer) clearTimeout(scanTimer);
+    if (gitWatchTimer) clearInterval(gitWatchTimer);
     for (const s of sessions.values()) {
         try {
             s.ws.close();
@@ -743,4 +927,5 @@ process.on('exit', removePidLock);
 
 log(`Theme daemon started (PID ${process.pid}, platform=${process.platform}, portFile=${resolvePortFile()}).`);
 watchPayload();
+startGitLiveWatcher();
 scanPages();

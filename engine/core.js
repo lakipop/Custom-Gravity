@@ -51,6 +51,7 @@
   const STORAGE_GIT_AUTHOR_ONLY = 'agy_git_author_only_v3';
   const STORAGE_GIT_YEAR = 'agy_git_year_v3';
   const STORAGE_GIT_POSITION = 'agy_git_position_v3';
+  const STORAGE_GIT_SOURCE = 'agy_git_source_v3';
   const STORAGE_COMP_BG = 'agy_comp_bg_v3';
 
   // Promise bridge to local theme_daemon.js for zero-copy local folder reading
@@ -1121,6 +1122,7 @@
     gitAuthorOnly: false,
     gitYear: 'recent',
     gitPosition: 'top',
+    gitSource: 'hybrid',
     compBg: '',
     compBorder: '',
     compRadius: 16,
@@ -1402,6 +1404,7 @@
       : Boolean(init.gitAuthorOnly);
     const gitYear = localStorage.getItem(STORAGE_GIT_YEAR) || init.gitYear || 'recent';
     const gitPosition = localStorage.getItem(STORAGE_GIT_POSITION) || init.gitPosition || 'top';
+    const gitSource = localStorage.getItem(STORAGE_GIT_SOURCE) || init.gitSource || 'hybrid';
     const compBg = localStorage.getItem(STORAGE_COMP_BG) || init.compBg || '';
     const compBorder = localStorage.getItem(STORAGE_COMP_BORDER) || init.compBorder || '';
     const compRadius = parseFiniteInt(localStorage.getItem(STORAGE_COMP_RADIUS) ?? init.compRadius, 16);
@@ -1422,7 +1425,7 @@
       wpPosX, wpPosY, wpZoom, wpBlur, wpFitContain, customPrimary, customSecondary, customTint,
       slideshowOn, slideshowSec, slideshowIdx, slideshowShuffle, slideshowRandomStart, slideshowFolder, slideshowFolders, slideshowFx,
       asciiMode, asciiDensity, asciiDetail, asciiClarity, asciiBoost, asciiColor, sceneId, scenePaused,
-      gitEnabled, gitPinned, gitRoots, gitPalette, gitCustomColor, gitAuthorOnly, gitYear, gitPosition,
+      gitEnabled, gitPinned, gitRoots, gitPalette, gitCustomColor, gitAuthorOnly, gitYear, gitPosition, gitSource,
       compBg, compBorder, compRadius, compOpacity, compGlow,
       userBubBg, userBubText, userBubOpacity, userBorderless, aiBubBg, aiBubOpacity, aiBorderless
     };
@@ -1712,6 +1715,7 @@
       if (overrides.gitAuthorOnly !== undefined) localStorage.setItem(STORAGE_GIT_AUTHOR_ONLY, String(overrides.gitAuthorOnly));
       if (overrides.gitYear !== undefined) localStorage.setItem(STORAGE_GIT_YEAR, String(overrides.gitYear));
       if (overrides.gitPosition !== undefined) localStorage.setItem(STORAGE_GIT_POSITION, String(overrides.gitPosition));
+      if (overrides.gitSource !== undefined) localStorage.setItem(STORAGE_GIT_SOURCE, String(overrides.gitSource));
       if (overrides.compBg !== undefined) localStorage.setItem(STORAGE_COMP_BG, overrides.compBg);
       if (overrides.compBorder !== undefined) localStorage.setItem(STORAGE_COMP_BORDER, overrides.compBorder);
       if (overrides.compRadius !== undefined) localStorage.setItem(STORAGE_COMP_RADIUS, String(overrides.compRadius));
@@ -3256,6 +3260,14 @@
                   Show Pill
                 </label>
                 <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel};">
+                  <span>Source</span>
+                  <select id="agy-git-source" style="background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; border-radius: 6px; padding: 3px 7px; font-size: 11.5px; cursor: pointer;">
+                    <option value="hybrid" ${st.gitSource !== 'github' && st.gitSource !== 'local' ? 'selected' : ''}>Hybrid (GitHub + Local)</option>
+                    <option value="github" ${st.gitSource === 'github' ? 'selected' : ''}>GitHub Official (gh CLI)</option>
+                    <option value="local" ${st.gitSource === 'local' ? 'selected' : ''}>Local Repos Only</option>
+                  </select>
+                </label>
+                <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: ${mLabel};">
                   <span>Position</span>
                   <select id="agy-git-position" style="background: ${mInputBg}; color: ${mText}; border: 1px solid ${mBorder}; border-radius: 6px; padding: 3px 7px; font-size: 11.5px; cursor: pointer;">
                     <option value="top" ${st.gitPosition !== 'bottom' ? 'selected' : ''}>Top Bar (Drop Down)</option>
@@ -3978,6 +3990,7 @@
 
     // Git Activity Tab Event Handlers
     const gitEnabledEl = container.querySelector('#agy-git-enabled');
+    const gitSourceEl = container.querySelector('#agy-git-source');
     const gitPositionEl = container.querySelector('#agy-git-position');
     const gitPinnedEl = container.querySelector('#agy-git-pinned');
     const gitAuthorEl = container.querySelector('#agy-git-author-only');
@@ -3989,6 +4002,13 @@
 
     if (gitEnabledEl) {
       gitEnabledEl.addEventListener('change', (e) => applyTheme({ gitEnabled: e.target.checked }));
+    }
+    if (gitSourceEl) {
+      gitSourceEl.addEventListener('change', async (e) => {
+        applyTheme({ gitSource: e.target.value });
+        await fetchGitActivity(true);
+        renderThemePanels(container);
+      });
     }
     if (gitPositionEl) {
       gitPositionEl.addEventListener('change', (e) => {
@@ -4130,7 +4150,7 @@
     const baseMain0 = THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
     const mTheme0 = { ...baseMain0, primary: st.customPrimary || baseMain0.primary, secondary: st.customSecondary || baseMain0.secondary };
     if (!window.__AGY_GIT_DATA__ && (window.__AGY_GIT_OPEN__ || st.gitPinned)) renderGitHeatmapBar(st, mTheme0);
-    const res = await callDaemonAction('scanGitActivity', { roots, authorOnly: st.gitAuthorOnly, force });
+    const res = await callDaemonAction('scanGitActivity', { roots, authorOnly: st.gitAuthorOnly, force, source: st.gitSource || 'hybrid' });
     window.__AGY_GIT_LOADING__ = false;
     if (res && !res._error) {
       window.__AGY_GIT_DATA__ = res;
@@ -4143,6 +4163,20 @@
     if (window.__AGY_GIT_OPEN__ || cur.gitPinned) renderGitHeatmapBar(cur, mTheme);
     return window.__AGY_GIT_DATA__;
   }
+
+  // Real-time push receiver: daemon pushes instant updates within 8s whenever any local repo gets a new commit
+  window.__AGY_ON_GIT_PUSH__ = (payload) => {
+    if (!payload || payload._error) return;
+    window.__AGY_GIT_DATA__ = payload;
+    window.__AGY_GIT_LAST_SYNC__ = Date.now();
+    window.__AGY_GIT_LOADING__ = false;
+    const cur = getState();
+    if (!cur.gitEnabled) return;
+    const baseMain = THEMES[cur.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
+    const mTheme = { ...baseMain, primary: cur.customPrimary || baseMain.primary, secondary: cur.customSecondary || baseMain.secondary };
+    syncTopBarGitPill(cur, mTheme);
+    if (window.__AGY_GIT_OPEN__ || cur.gitPinned) renderGitHeatmapBar(cur, mTheme);
+  };
 
   function fetchGitActivityIfStale(maxAgeMs = 15000) {
     const cur = getState();
